@@ -1,0 +1,117 @@
+extends SceneTree
+##
+## FG1 - static load gate.
+##
+## Loads every script and every scene in the project and verifies that the
+## declared input actions really bind a key, then exits non-zero if anything
+## failed. Run it with:
+##
+##   bash tools/godot.sh --headless --path . --script res://tests/static_check.gd
+##
+## The declared main scene is reported as PENDING while it does not exist yet,
+## because this gate is written to run from the first phase onward. A missing
+## main scene is a hard failure in tests/flight_scenario.gd, which loads it for
+## real, so the PENDING state cannot survive to delivery unnoticed.
+
+const REQUIRED_ACTIONS: Array[String] = [
+	"move_forward",
+	"move_back",
+	"move_left",
+	"move_right",
+	"move_up",
+	"move_down",
+	"boost",
+	"reset_drone",
+	"release_cursor",
+]
+
+
+func _initialize() -> void:
+	var failures: Array[String] = []
+
+	# This gate runs as a script itself. Re-parsing the running script - either
+	# through GDScript.reload() or through a CACHE_MODE_IGNORE load - crashes the
+	# engine with signal 11 on 4.7.2, so this file is verified by the fact that it
+	# is executing and every other script is loaded through the resource cache.
+	var self_path := (get_script() as Script).resource_path
+	var script_paths := _project_files("res://", "gd")
+	for path in script_paths:
+		if path == self_path:
+			continue
+		var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REUSE)
+		if resource == null or not (resource is GDScript):
+			failures.append("script did not load: %s" % path)
+			continue
+		if (resource as GDScript).get_instance_base_type().is_empty():
+			failures.append("script has no resolvable base type: %s" % path)
+
+	var scene_paths := _project_files("res://", "tscn")
+	for path in scene_paths:
+		var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+		if resource == null or not (resource is PackedScene):
+			failures.append("scene did not load: %s" % path)
+			continue
+		var scene := resource as PackedScene
+		if not scene.can_instantiate():
+			failures.append("scene cannot be instantiated: %s" % path)
+			continue
+		var instance := scene.instantiate()
+		if instance == null:
+			failures.append("scene instantiated to null: %s" % path)
+		else:
+			instance.free()
+
+	for action in REQUIRED_ACTIONS:
+		if not InputMap.has_action(action):
+			failures.append("input action missing: %s" % action)
+			continue
+		var events := InputMap.action_get_events(action)
+		if events.is_empty():
+			# A declared action with no event silently swallows the key: the
+			# action exists, code compiles, and nothing happens when pressed.
+			failures.append("input action has no bound event: %s" % action)
+		else:
+			print("  action %-16s -> %s" % [action, events[0].as_text()])
+
+	var main_scene := str(ProjectSettings.get_setting("application/run/main_scene", ""))
+	var main_scene_state := "PENDING"
+	if main_scene.is_empty():
+		failures.append("application/run/main_scene is not declared")
+		main_scene_state = "MISSING_SETTING"
+	elif ResourceLoader.exists(main_scene):
+		if ResourceLoader.load(main_scene, "", ResourceLoader.CACHE_MODE_IGNORE) == null:
+			failures.append("declared main scene did not load: %s" % main_scene)
+			main_scene_state = "BROKEN"
+		else:
+			main_scene_state = "OK"
+
+	print("  scripts checked: %d" % script_paths.size())
+	print("  scenes checked:  %d" % scene_paths.size())
+	print("  main scene:      %s (%s)" % [main_scene, main_scene_state])
+	for failure in failures:
+		printerr("FAIL: %s" % failure)
+	print("STATIC_CHECK_RESULT=%s failures=%d" % ["PASS" if failures.is_empty() else "FAIL", failures.size()])
+	quit(1 if failures.size() > 0 else 0)
+
+
+## Returns every project file with the given extension, skipping hidden
+## directories such as the engine-generated .godot import cache.
+func _project_files(root: String, extension: String) -> Array[String]:
+	var found: Array[String] = []
+	var directory := DirAccess.open(root)
+	if directory == null:
+		printerr("FAIL: cannot open directory: %s" % root)
+		return found
+	directory.list_dir_begin()
+	var entry := directory.get_next()
+	while entry != "":
+		if not entry.begins_with("."):
+			var path := root.path_join(entry)
+			if directory.current_is_dir():
+				found.append_array(_project_files(path, extension))
+			elif entry.get_extension() == extension:
+				found.append(path)
+		entry = directory.get_next()
+	directory.list_dir_end()
+	found.sort()
+	return found
