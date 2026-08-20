@@ -1,0 +1,14 @@
+# Godot 4 generated files
+.godot/
+/android/
+*.translation
+
+# Export artifacts
+/build/
+/export/
+
+# macOS
+.DS_Store
+
+# Test reports (regenerated, not source)
+test-output/
