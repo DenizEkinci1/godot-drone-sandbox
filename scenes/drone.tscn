@@ -1,0 +1,96 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/drone_controller.gd" id="1_controller"]
+
+[sub_resource type="CylinderShape3D" id="Shape_hull"]
+height = 0.3
+radius = 0.85
+
+[sub_resource type="StandardMaterial3D" id="Mat_body"]
+albedo_color = Color(0.145098, 0.156863, 0.192157, 1)
+metallic = 0.3
+roughness = 0.5
+
+[sub_resource type="StandardMaterial3D" id="Mat_nose"]
+albedo_color = Color(0.960784, 0.454902, 0.109804, 1)
+roughness = 0.4
+
+[sub_resource type="StandardMaterial3D" id="Mat_arm"]
+albedo_color = Color(0.313726, 0.337255, 0.380392, 1)
+roughness = 0.6
+
+[sub_resource type="StandardMaterial3D" id="Mat_rotor"]
+transparency = 1
+albedo_color = Color(0.788235, 0.827451, 0.87451, 0.545098)
+roughness = 0.2
+
+[sub_resource type="BoxMesh" id="Mesh_body"]
+material = SubResource("Mat_body")
+size = Vector3(0.5, 0.14, 0.66)
+
+[sub_resource type="BoxMesh" id="Mesh_nose"]
+material = SubResource("Mat_nose")
+size = Vector3(0.14, 0.09, 0.24)
+
+[sub_resource type="BoxMesh" id="Mesh_arm"]
+material = SubResource("Mat_arm")
+size = Vector3(1.5, 0.05, 0.08)
+
+[sub_resource type="CylinderMesh" id="Mesh_rotor"]
+material = SubResource("Mat_rotor")
+top_radius = 0.3
+bottom_radius = 0.3
+height = 0.02
+radial_segments = 20
+rings = 1
+
+[node name="Drone" type="CharacterBody3D"]
+motion_mode = 1
+script = ExtResource("1_controller")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("Shape_hull")
+
+[node name="VisualPivot" type="Node3D" parent="."]
+
+[node name="Body" type="MeshInstance3D" parent="VisualPivot"]
+mesh = SubResource("Mesh_body")
+
+[node name="Nose" type="MeshInstance3D" parent="VisualPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, -0.4)
+mesh = SubResource("Mesh_nose")
+
+[node name="ArmA" type="MeshInstance3D" parent="VisualPivot"]
+transform = Transform3D(0.707107, 0, -0.707107, 0, 1, 0, 0.707107, 0, 0.707107, 0, 0.02, 0)
+mesh = SubResource("Mesh_arm")
+
+[node name="ArmB" type="MeshInstance3D" parent="VisualPivot"]
+transform = Transform3D(0.707107, 0, 0.707107, 0, 1, 0, -0.707107, 0, 0.707107, 0, 0.02, 0)
+mesh = SubResource("Mesh_arm")
+
+[node name="Rotors" type="Node3D" parent="VisualPivot"]
+
+[node name="RotorFrontLeft" type="MeshInstance3D" parent="VisualPivot/Rotors"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.53, 0.09, -0.53)
+mesh = SubResource("Mesh_rotor")
+
+[node name="RotorFrontRight" type="MeshInstance3D" parent="VisualPivot/Rotors"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.53, 0.09, -0.53)
+mesh = SubResource("Mesh_rotor")
+
+[node name="RotorBackLeft" type="MeshInstance3D" parent="VisualPivot/Rotors"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.53, 0.09, 0.53)
+mesh = SubResource("Mesh_rotor")
+
+[node name="RotorBackRight" type="MeshInstance3D" parent="VisualPivot/Rotors"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.53, 0.09, 0.53)
+mesh = SubResource("Mesh_rotor")
+
+[node name="CameraBoom" type="SpringArm3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.1, 0)
+spring_length = 6.0
+margin = 0.2
+
+[node name="Camera3D" type="Camera3D" parent="CameraBoom"]
+current = true
+fov = 72.0
