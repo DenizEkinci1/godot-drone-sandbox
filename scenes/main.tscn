@@ -1,0 +1,342 @@
+[gd_scene load_steps=33 format=3]
+
+[ext_resource type="Script" path="res://scripts/session_controller.gd" id="1_session"]
+[ext_resource type="PackedScene" path="res://scenes/helipad.tscn" id="2_helipad"]
+[ext_resource type="PackedScene" path="res://scenes/drone.tscn" id="3_drone"]
+[ext_resource type="Script" path="res://scripts/drone_hud.gd" id="4_hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
+sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
+ground_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
+
+[sub_resource type="Sky" id="Sky"]
+sky_material = SubResource("Sky_material")
+
+[sub_resource type="Environment" id="Environment"]
+background_mode = 2
+sky = SubResource("Sky")
+ambient_light_source = 3
+tonemap_mode = 2
+fog_enabled = true
+fog_light_color = Color(0.717647, 0.756863, 0.803922, 1)
+fog_density = 0.0015
+
+[sub_resource type="WorldBoundaryShape3D" id="Shape_ground"]
+
+[sub_resource type="StandardMaterial3D" id="Mat_ground"]
+albedo_color = Color(0.286275, 0.341176, 0.270588, 1)
+roughness = 0.95
+
+[sub_resource type="PlaneMesh" id="Mesh_ground"]
+material = SubResource("Mat_ground")
+size = Vector2(400, 400)
+
+[sub_resource type="StandardMaterial3D" id="Mat_concrete"]
+albedo_color = Color(0.678431, 0.686275, 0.701961, 1)
+roughness = 0.85
+
+[sub_resource type="StandardMaterial3D" id="Mat_slate"]
+albedo_color = Color(0.376471, 0.415686, 0.470588, 1)
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Mat_sand"]
+albedo_color = Color(0.784314, 0.717647, 0.588235, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="Mat_trunk"]
+albedo_color = Color(0.352941, 0.258824, 0.180392, 1)
+roughness = 0.95
+
+[sub_resource type="StandardMaterial3D" id="Mat_leaves"]
+albedo_color = Color(0.219608, 0.415686, 0.219608, 1)
+roughness = 0.9
+
+[sub_resource type="CylinderMesh" id="Mesh_trunk"]
+material = SubResource("Mat_trunk")
+top_radius = 0.22
+bottom_radius = 0.3
+height = 2.4
+
+[sub_resource type="SphereMesh" id="Mesh_leaves"]
+material = SubResource("Mat_leaves")
+radius = 1.7
+height = 3.4
+
+[sub_resource type="BoxMesh" id="Mesh_building1"]
+material = SubResource("Mat_concrete")
+size = Vector3(8, 14, 8)
+[sub_resource type="BoxShape3D" id="Shape_building1"]
+size = Vector3(8, 14, 8)
+[sub_resource type="BoxMesh" id="Mesh_building2"]
+material = SubResource("Mat_slate")
+size = Vector3(10, 22, 10)
+[sub_resource type="BoxShape3D" id="Shape_building2"]
+size = Vector3(10, 22, 10)
+[sub_resource type="BoxMesh" id="Mesh_building3"]
+material = SubResource("Mat_sand")
+size = Vector3(9, 9, 12)
+[sub_resource type="BoxShape3D" id="Shape_building3"]
+size = Vector3(9, 9, 12)
+[sub_resource type="BoxMesh" id="Mesh_building4"]
+material = SubResource("Mat_slate")
+size = Vector3(12, 17, 9)
+[sub_resource type="BoxShape3D" id="Shape_building4"]
+size = Vector3(12, 17, 9)
+[sub_resource type="BoxMesh" id="Mesh_building5"]
+material = SubResource("Mat_concrete")
+size = Vector3(14, 11, 10)
+[sub_resource type="BoxShape3D" id="Shape_building5"]
+size = Vector3(14, 11, 10)
+[sub_resource type="BoxMesh" id="Mesh_building6"]
+material = SubResource("Mat_sand")
+size = Vector3(8, 26, 8)
+[sub_resource type="BoxShape3D" id="Shape_building6"]
+size = Vector3(8, 26, 8)
+[sub_resource type="BoxMesh" id="Mesh_building7"]
+material = SubResource("Mat_slate")
+size = Vector3(7, 30, 7)
+[sub_resource type="BoxShape3D" id="Shape_building7"]
+size = Vector3(7, 30, 7)
+[sub_resource type="CylinderShape3D" id="Shape_tree"]
+height = 5.0
+radius = 1.7
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_session")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.25, 0.433013, 0, 0.866025, 0.5, -0.5, -0.433013, 0.75, 0, 30, 0)
+light_energy = 1.1
+shadow_enabled = true
+
+[node name="Ground" type="StaticBody3D" parent="."]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Ground"]
+shape = SubResource("Shape_ground")
+
+[node name="GroundMesh" type="MeshInstance3D" parent="Ground"]
+mesh = SubResource("Mesh_ground")
+
+[node name="Helipad" parent="." instance=ExtResource("2_helipad")]
+
+[node name="Buildings" type="Node3D" parent="."]
+
+[node name="Building1" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22, 7, -18)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building1"]
+shape = SubResource("Shape_building1")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building1"]
+mesh = SubResource("Mesh_building1")
+
+[node name="Building2" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 18, 11, -26)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building2"]
+shape = SubResource("Shape_building2")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building2"]
+mesh = SubResource("Mesh_building2")
+
+[node name="Building3" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30, 4.5, 8)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building3"]
+shape = SubResource("Shape_building3")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building3"]
+mesh = SubResource("Mesh_building3")
+
+[node name="Building4" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -30, 8.5, 14)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building4"]
+shape = SubResource("Shape_building4")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building4"]
+mesh = SubResource("Mesh_building4")
+
+[node name="Building5" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 5.5, 34)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building5"]
+shape = SubResource("Shape_building5")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building5"]
+mesh = SubResource("Mesh_building5")
+
+[node name="Building6" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 13, 40)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building6"]
+shape = SubResource("Shape_building6")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building6"]
+mesh = SubResource("Mesh_building6")
+
+[node name="Building7" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 40, 15, -8)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building7"]
+shape = SubResource("Shape_building7")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building7"]
+mesh = SubResource("Mesh_building7")
+
+[node name="Trees" type="Node3D" parent="."]
+
+[node name="Tree1" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10, 0, -9)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree2" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12, 0, -7)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree3" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17, 0, 6)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree4" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 0, 17)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree5" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0, 24)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree6" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 24, 0, 27)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree6"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree7" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -26, 0, -4)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree8" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 0, 24)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Trees/Tree8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+shape = SubResource("Shape_tree")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Drone" parent="." groups=["drone"] instance=ExtResource("3_drone")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+
+[node name="HUD" type="CanvasLayer" parent="."]
+script = ExtResource("4_hud")
+
+[node name="Readout" type="Label" parent="HUD"]
+offset_left = 20.0
+offset_top = 16.0
+offset_right = 320.0
+offset_bottom = 90.0
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.75)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 22
+text = "SPEED    0.0 m/s"
+
+[node name="Hint" type="Label" parent="HUD"]
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 20.0
+offset_top = -44.0
+offset_right = 900.0
+offset_bottom = -16.0
+grow_vertical = 0
+theme_override_colors/font_color = Color(0.878431, 0.898039, 0.921569, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.75)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 16
+text = "controls"
