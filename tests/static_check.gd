@@ -85,8 +85,10 @@ func _initialize() -> void:
 				continue
 			# Godot ignores modifiers on the incoming event but requires any
 			# modifier stored on the binding to be held. A binding saved with
-			# Ctrl set is therefore dead on a plain key press.
-			if key.get_modifiers_mask() == 0:
+			# Ctrl set is therefore dead on a plain key press. A modifier key
+			# bound as itself is the exception: pressing Shift always carries
+			# the Shift flag, so its own bit does not make the binding dead.
+			if key.get_modifiers_mask() & ~_own_modifier_bit(key.physical_keycode) == 0:
 				usable = true
 			else:
 				modifier_only = true
@@ -125,6 +127,22 @@ func _initialize() -> void:
 		printerr("FAIL: %s" % failure)
 	print("STATIC_CHECK_RESULT=%s failures=%d" % ["PASS" if failures.is_empty() else "FAIL", failures.size()])
 	quit(1 if failures.size() > 0 else 0)
+
+
+## The modifier bit a key sets by being pressed at all. Bound as its own action,
+## a modifier key always arrives with this flag, so it must not be read as a
+## requirement to hold something else.
+func _own_modifier_bit(keycode: int) -> int:
+	match keycode:
+		KEY_SHIFT:
+			return KEY_MASK_SHIFT
+		KEY_CTRL:
+			return KEY_MASK_CTRL
+		KEY_ALT:
+			return KEY_MASK_ALT
+		KEY_META:
+			return KEY_MASK_META
+	return 0
 
 
 ## Returns every project file with the given extension, skipping hidden
