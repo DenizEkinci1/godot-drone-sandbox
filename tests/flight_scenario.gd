@@ -61,6 +61,7 @@ func _run() -> void:
 	await _hud_reports_what_the_controller_holds(drone, hud)
 	await _the_helipad_and_the_ground_stop_a_descent(main, drone, hull)
 	await _a_block_stops_forward_flight(main, drone, hull)
+	await _tree_collision_follows_the_drawn_tree(main, drone, hull)
 	await _flight_follows_the_nose_after_a_mouse_turn(drone)
 	await _idle_flight_never_sinks(drone)
 	await _the_reset_key_returns_the_drone_to_the_helipad(drone)
@@ -140,14 +141,36 @@ func _boost_raises_the_speed_ceiling(drone: DroneScript) -> void:
 func _hud_reports_what_the_controller_holds(drone: DroneScript, hud: Node) -> void:
 	drone.reset_to_spawn()
 	await _advance(2)
+	# Sample while the speed is pinned at the cruise ceiling. The HUD redraws in
+	# _process and the controller moves in _physics_process, so during
+	# acceleration or deceleration the label is legitimately one frame behind;
+	# in a steady state the two must agree exactly, and a frozen label still
+	# fails because it would read 0.0 while the drone cruises.
 	Input.action_press("move_forward")
-	await _advance(120)
+	await _advance(200)
+	await process_frame
+	# Assert on the Label the player actually sees, not on a recomputation: a
+	# frozen readout must fail this. The format string stays defined only in
+	# drone_hud.gd, so this test cannot drift from it either.
+	var label := hud.get_node("Readout") as Label
+	var on_screen := label.text
+	var computed := str(hud.get_readout_text())
+	var speed := drone.get_horizontal_speed()
+	var altitude := drone.get_altitude()
+	_evidence["hud_in_flight"] = on_screen
+	_check(
+		"hud_label_shows_the_live_readout",
+		on_screen == computed and not on_screen.is_empty(),
+		"label reads %s" % on_screen.replace("\n", " | "),
+	)
+	_check(
+		"hud_readout_tracks_the_controller",
+		speed > 1.0 and on_screen.contains("%.1f" % speed) and on_screen.contains("%.1f" % altitude),
+		"controller holds %.1f m/s at %.1f m and the label shows %s" % [
+			speed, altitude, on_screen.replace("\n", " | "),
+		],
+	)
 	Input.action_release("move_forward")
-	await _advance(1)
-	var text := str(hud.get_readout_text())
-	var expected := "SPEED %6.1f m/s\nALT   %6.1f m" % [drone.get_horizontal_speed(), drone.get_altitude()]
-	_evidence["hud_in_flight"] = text
-	_check("hud_matches_the_controller", text == expected, "HUD reads %s" % text.replace("\n", " | "))
 	_release_all()
 
 
@@ -219,6 +242,65 @@ func _a_block_stops_forward_flight(
 	_release_all()
 
 
+## A tree must block the drone where the tree is drawn, and nowhere else. A
+## single canopy-wide collider running to the ground would put an invisible wall
+## around every trunk at flying height.
+func _tree_collision_follows_the_drawn_tree(
+	main: Node, drone: DroneScript, hull: CylinderShape3D
+) -> void:
+	var tree := main.get_node_or_null("Trees/Tree1") as StaticBody3D
+	_check("world_has_tree_placeholders", tree != null, "Trees/Tree1 present")
+	if tree == null:
+		return
+	var trunk := (tree.get_node("TrunkCollider") as CollisionShape3D).shape as CylinderShape3D
+	var canopy := (tree.get_node("CanopyCollider") as CollisionShape3D).shape as SphereShape3D
+	var lane_offset := trunk.radius + hull.radius + 0.25
+	_check(
+		"the_test_lane_would_be_blocked_by_a_canopy_sized_collider",
+		lane_offset < canopy.radius + hull.radius,
+		"lane %.3f m from the trunk axis, canopy reach %.3f m" % [
+			lane_offset, canopy.radius + hull.radius,
+		],
+	)
+
+	# Below the canopy, just outside the trunk: this lane must be clear.
+	drone.reset_to_spawn()
+	await _advance(2)
+	drone.global_position = Vector3(tree.global_position.x + lane_offset, 1.0, tree.global_position.z + 12.0)
+	drone.velocity = Vector3.ZERO
+	await _advance(2)
+	Input.action_press("move_forward")
+	await _advance(180)
+	Input.action_release("move_forward")
+	var passed_z := drone.global_position.z
+	_evidence["tree_lane_end_z"] = passed_z
+	_check(
+		"low_flight_passes_beside_a_trunk",
+		passed_z < tree.global_position.z - 4.0,
+		"reached z=%.3f flying past a trunk at z=%.2f" % [passed_z, tree.global_position.z],
+	)
+
+	# Straight at the trunk it must still stop.
+	drone.reset_to_spawn()
+	await _advance(2)
+	drone.global_position = Vector3(tree.global_position.x, 1.0, tree.global_position.z + 12.0)
+	drone.velocity = Vector3.ZERO
+	await _advance(2)
+	Input.action_press("move_forward")
+	await _advance(180)
+	Input.action_release("move_forward")
+	var stopped_z := drone.global_position.z
+	_evidence["tree_head_on_stop_z"] = stopped_z
+	_check(
+		"a_trunk_still_stops_a_head_on_flight",
+		stopped_z >= tree.global_position.z + trunk.radius + hull.radius - 0.05,
+		"stopped at z=%.3f, trunk axis z=%.2f, expected stop %.3f" % [
+			stopped_z, tree.global_position.z, tree.global_position.z + trunk.radius + hull.radius,
+		],
+	)
+	_release_all()
+
+
 func _flight_follows_the_nose_after_a_mouse_turn(drone: DroneScript) -> void:
 	drone.reset_to_spawn()
 	await _advance(2)
@@ -280,28 +362,53 @@ func _the_reset_key_returns_the_drone_to_the_helipad(drone: DroneScript) -> void
 
 
 func _finish() -> void:
+	_evidence["scenario_id"] = "E2E1"
+	_evidence["kind"] = "integrated-e2e"
+	_evidence["baseline_id"] = "BASELINE-FLIGHT"
+	_evidence["command"] = "bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd"
+	_evidence["real_runtime"] = true
+	_evidence["mock_only"] = false
+	# entrypoint: the declared main scene loaded by the real engine.
+	# business-authority: DroneController drives every assertion above.
+	# persistence: this proof is written to disk and read back before exiting.
+	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
 	_evidence["checks"] = _checks
 	_evidence["failures"] = _failures
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
-	_write_evidence()
+	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
+	if not _write_evidence():
+		_failures.append("evidence artifact could not be written and read back at %s" % EVIDENCE_PATH)
 	for failure in _failures:
 		printerr("FAIL: %s" % failure)
 	print("SCENARIO_RESULT=%s checks=%d failures=%d" % [
-		_evidence["result"], _checks, _failures.size(),
+		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	quit(1 if _failures.size() > 0 else 0)
 
 
-func _write_evidence() -> void:
+## Writes the proof and reads it back. Returns false if either step fails, so an
+## unwritable evidence directory fails the gate instead of leaving a green
+## result pointing at an absent or stale artifact.
+func _write_evidence() -> bool:
 	var absolute := ProjectSettings.globalize_path(EVIDENCE_PATH)
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	var file := FileAccess.open(absolute, FileAccess.WRITE)
 	if file == null:
-		printerr("FAIL: could not write evidence to %s" % absolute)
-		return
+		printerr("FAIL: could not write evidence to %s (error %d)" % [absolute, FileAccess.get_open_error()])
+		return false
 	file.store_string(JSON.stringify(_evidence, "  "))
 	file.close()
-	print("  evidence: %s" % EVIDENCE_PATH)
+	var written := FileAccess.open(absolute, FileAccess.READ)
+	if written == null:
+		printerr("FAIL: evidence could not be read back from %s" % absolute)
+		return false
+	var parsed: Variant = JSON.parse_string(written.get_as_text())
+	written.close()
+	if not (parsed is Dictionary) or (parsed as Dictionary).get("scenario_id") != "E2E1":
+		printerr("FAIL: evidence did not round-trip from %s" % absolute)
+		return false
+	print("  evidence: %s (round-trip verified)" % EVIDENCE_PATH)
+	return true
 
 
 func _vector(value: Vector3) -> Array:

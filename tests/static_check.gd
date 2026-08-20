@@ -8,22 +8,23 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/static_check.gd
 ##
-## The declared main scene is reported as PENDING while it does not exist yet,
-## because this gate is written to run from the first phase onward. A missing
-## main scene is a hard failure in tests/flight_scenario.gd, which loads it for
-## real, so the PENDING state cannot survive to delivery unnoticed.
+## The declared main scene must exist and load: a project that cannot start is
+## not a passing project, whatever else loads.
 
-const REQUIRED_ACTIONS: Array[String] = [
-	"move_forward",
-	"move_back",
-	"move_left",
-	"move_right",
-	"move_up",
-	"move_down",
-	"boost",
-	"reset_drone",
-	"release_cursor",
-]
+## Each action with the physical key it must be bound to. Checking the keycode
+## rather than only the presence of an event is what keeps the README control
+## table honest: a rebind to the wrong key would otherwise pass silently.
+const REQUIRED_ACTIONS: Dictionary = {
+	"move_forward": KEY_W,
+	"move_back": KEY_S,
+	"move_left": KEY_A,
+	"move_right": KEY_D,
+	"move_up": KEY_Q,
+	"move_down": KEY_E,
+	"boost": KEY_SHIFT,
+	"reset_drone": KEY_R,
+	"release_cursor": KEY_ESCAPE,
+}
 
 
 func _initialize() -> void:
@@ -70,20 +71,32 @@ func _initialize() -> void:
 			# A declared action with no event silently swallows the key: the
 			# action exists, code compiles, and nothing happens when pressed.
 			failures.append("input action has no bound event: %s" % action)
+			continue
+		var expected: int = REQUIRED_ACTIONS[action]
+		var bound: int = -1
+		for event in events:
+			if event is InputEventKey:
+				bound = (event as InputEventKey).physical_keycode
+				break
+		if bound != expected:
+			failures.append(
+				"input action %s is bound to physical keycode %d, expected %d (%s)"
+				% [action, bound, expected, OS.get_keycode_string(expected)]
+			)
 		else:
 			print("  action %-16s -> %s" % [action, events[0].as_text()])
 
 	var main_scene := str(ProjectSettings.get_setting("application/run/main_scene", ""))
-	var main_scene_state := "PENDING"
+	var main_scene_state := "OK"
 	if main_scene.is_empty():
 		failures.append("application/run/main_scene is not declared")
 		main_scene_state = "MISSING_SETTING"
-	elif ResourceLoader.exists(main_scene):
-		if ResourceLoader.load(main_scene, "", ResourceLoader.CACHE_MODE_IGNORE) == null:
-			failures.append("declared main scene did not load: %s" % main_scene)
-			main_scene_state = "BROKEN"
-		else:
-			main_scene_state = "OK"
+	elif not ResourceLoader.exists(main_scene):
+		failures.append("declared main scene does not exist: %s" % main_scene)
+		main_scene_state = "MISSING_FILE"
+	elif ResourceLoader.load(main_scene, "", ResourceLoader.CACHE_MODE_IGNORE) == null:
+		failures.append("declared main scene did not load: %s" % main_scene)
+		main_scene_state = "BROKEN"
 
 	print("  scripts checked: %d" % script_paths.size())
 	print("  scenes checked:  %d" % scene_paths.size())

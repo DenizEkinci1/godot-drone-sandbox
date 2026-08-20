@@ -70,8 +70,8 @@ bir kopyası yoktur — sahne, HUD ve testler değeri buradan okur.
 - **Yerçekimi yok.** Dikey hız yalnızca `Q`/`E` ile değişir ve bırakıldığında
   sıfıra iner; drone bulunduğu irtifada kalır.
 - **Hız tavanı.** Yatay hız hiçbir karede `max_speed × boost_multiplier`
-  değerini aşmaz. `Shift` bırakıldığında hız anında düşmez, momentum normal
-  sönümleme oranıyla erir.
+  değerini aşmaz. `Shift` bırakıldığında hız anında düşmez: tavanın üzerindeki
+  momentum, ileri tuşu basılı olsa bile `deceleration` oranıyla erir.
 - **Yatma yalnızca görseldir.** Eğilme `VisualPivot` düğümüne uygulanır; hareket
   yönü ve çarpışma şekli gövde ekseninden okunur. Bu yüzden burnu aşağı eğik bir
   drone yine de düz uçar.
@@ -83,19 +83,24 @@ bir kopyası yoktur — sahne, HUD ve testler değeri buradan okur.
 ## Test dünyası
 
 Düz zemin, yedi bina bloğu, sekiz ağaç yer işareti ve merkezde kırmızı-beyaz
-eş merkezli halkalardan oluşan, ortasında beyaz `H` bulunan bir helipad. Drone
-helipad'in 1.6 m üzerinde başlar ve `R` ile buraya döner. Helipad'in kendi
+eş merkezli halkalardan oluşan, ortasında beyaz `H` bulunan bir helipad. Drone, zemin
+düzleminden 1.6 m yukarıda — yani helipad yüzeyinin 1.4 m üstünde — başlar ve `R`
+ile buraya döner. HUD'daki irtifa da zemin düzlemine göre ölçülür. Helipad'in kendi
 çarpışma yüzeyi vardır: üzerine inebilirsiniz.
 
 Helipad işareti tamamen mesh geometrisidir — doku dosyası veya import adımı
 yoktur, her kurulumda birebir aynı görünür.
+
+Zemin 4000 × 4000 m çizilir ve çarpışma düzlemi sonsuzdur; sis görüş mesafesi
+bunun çok altında kaldığı için pratikte kenara ulaşamazsınız.
 
 ## Doğrulama
 
 Dördü de gerçek Godot motorunu çalıştırır; ilk üçü headless, sonuncusu gerçek
 bir pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
 
-Her script ve sahne yükleniyor mu, tuş eşlemeleri gerçekten bağlı mı:
+Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, dokuz eylemin
+her biri beklenen fiziksel tuşa bağlı mı:
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/static_check.gd

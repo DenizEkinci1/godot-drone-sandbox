@@ -45,6 +45,7 @@ func _run() -> void:
 	await _chase_camera_sits_behind_the_drone(drone, camera)
 	await _forward_flight_moves_forward_and_tilts_nose_down(drone, pivot, hull)
 	await _speed_stays_under_the_cap_with_and_without_boost(drone)
+	await _boost_release_bleeds_off_at_the_deceleration_rate(drone)
 	await _released_controls_decay_to_exact_zero(drone)
 	await _every_direction_moves_the_expected_axis(drone)
 	await _strafing_banks_the_visual_pivot(drone, pivot)
@@ -73,6 +74,25 @@ func _chase_camera_sits_behind_the_drone(drone: DroneScript, camera: Camera3D) -
 		absf(local.length() - Vector2(drone.camera_distance, drone.camera_height).length()) < 0.2,
 		"boom reach %.3f vs export distance %.1f" % [local.length(), drone.camera_distance],
 	)
+
+	# Change the exports away from their defaults and require the boom to follow.
+	# The originals are captured rather than retyped so the defaults stay defined
+	# in exactly one place.
+	var boom := drone.get_node("CameraBoom") as SpringArm3D
+	var original_distance := drone.camera_distance
+	var original_height := drone.camera_height
+	drone.camera_distance = original_distance + 3.5
+	drone.camera_height = original_height + 1.25
+	await _advance(2)
+	_check(
+		"camera_boom_follows_a_changed_export",
+		is_equal_approx(boom.spring_length, original_distance + 3.5)
+			and is_equal_approx(boom.position.y, original_height + 1.25),
+		"boom length %.3f height %.3f after retuning the exports" % [boom.spring_length, boom.position.y],
+	)
+	drone.camera_distance = original_distance
+	drone.camera_height = original_height
+	await _advance(2)
 
 
 func _forward_flight_moves_forward_and_tilts_nose_down(
@@ -154,6 +174,28 @@ func _speed_stays_under_the_cap_with_and_without_boost(drone: DroneScript) -> vo
 		"injected_overspeed_is_clamped_to_the_ceiling",
 		drone.get_horizontal_speed() <= ceiling + EPSILON,
 		"speed after injecting 500 m/s = %.4f vs ceiling %.4f" % [drone.get_horizontal_speed(), ceiling],
+	)
+	_release_all()
+
+
+func _boost_release_bleeds_off_at_the_deceleration_rate(drone: DroneScript) -> void:
+	drone.reset_to_spawn()
+	Input.action_press("move_forward")
+	Input.action_press("boost")
+	await _advance(200)
+	var before := drone.get_horizontal_speed()
+	# Release boost but keep flying forward: this is the path where the rate
+	# choice is visible, because move_input is still non-zero.
+	Input.action_release("boost")
+	await _advance(1)
+	var drop := before - drone.get_horizontal_speed()
+	var step := 1.0 / float(Engine.physics_ticks_per_second)
+	_check(
+		"boost_overspeed_sheds_at_the_deceleration_rate",
+		absf(drop - drone.deceleration * step) < 0.05,
+		"lost %.4f m/s in one frame; deceleration gives %.4f, acceleration would give %.4f" % [
+			drop, drone.deceleration * step, drone.acceleration * step,
+		],
 	)
 	_release_all()
 

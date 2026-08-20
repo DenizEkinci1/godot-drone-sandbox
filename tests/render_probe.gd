@@ -122,7 +122,12 @@ func _capture() -> Image:
 func _save(image: Image, filename: String) -> void:
 	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join(filename)
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
-	image.save_png(absolute)
+	# A failed write must fail the gate: a green render result pointing at a
+	# missing or stale PNG would be worse than no proof at all.
+	var error := image.save_png(absolute)
+	if error != OK or not FileAccess.file_exists(absolute):
+		_check("save_%s" % filename, false, "save_png returned error %d for %s" % [error, absolute])
+		return
 	_evidence[filename] = {
 		"path": "%s/%s" % [EVIDENCE_DIR.trim_prefix("res://"), filename],
 		"sha256": FileAccess.get_sha256(absolute),
@@ -158,20 +163,34 @@ func _classify(colour: Color) -> String:
 
 
 func _finish() -> void:
+	_evidence["scenario_id"] = "E2E2"
+	_evidence["kind"] = "real-runtime"
+	_evidence["baseline_id"] = "BASELINE-RENDER"
+	_evidence["command"] = "bash tools/godot.sh --path . --script res://tests/render_probe.gd"
+	_evidence["real_runtime"] = true
+	_evidence["mock_only"] = false
+	# entrypoint: the declared main scene, drawn by a real rendering device.
+	_evidence["observed_layers"] = ["entrypoint"]
 	_evidence["godot_version"] = Engine.get_version_info()["string"]
 	_evidence["rendering_driver"] = str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "forward_plus"))
 	_evidence["checks"] = _checks
 	_evidence["failures"] = _failures
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
+	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
 	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join("E2E2.json")
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	var file := FileAccess.open(absolute, FileAccess.WRITE)
-	if file != null:
+	if file == null:
+		printerr("FAIL: could not write evidence to %s (error %d)" % [absolute, FileAccess.get_open_error()])
+		_failures.append("evidence artifact could not be written at %s" % absolute)
+	else:
 		file.store_string(JSON.stringify(_evidence, "  "))
 		file.close()
 	for failure in _failures:
 		printerr("FAIL: %s" % failure)
-	print("RENDER_RESULT=%s checks=%d failures=%d" % [_evidence["result"], _checks, _failures.size()])
+	print("RENDER_RESULT=%s checks=%d failures=%d" % [
+		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
+	])
 	quit(1 if _failures.size() > 0 else 0)
 
 

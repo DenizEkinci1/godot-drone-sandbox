@@ -44,9 +44,17 @@ extends CharacterBody3D
 ## How fast the visual lean follows the velocity. Higher is snappier.
 @export_range(0.5, 30.0, 0.5) var tilt_response: float = 7.0
 ## Distance of the chase camera behind the drone, in metres.
-@export_range(1.0, 30.0, 0.5) var camera_distance: float = 6.0
+@export_range(1.0, 30.0, 0.5) var camera_distance: float = 6.0:
+	set(value):
+		camera_distance = value
+		if is_node_ready():
+			_apply_camera_layout()
 ## Height of the camera boom pivot above the drone, in metres.
-@export_range(0.0, 10.0, 0.1) var camera_height: float = 1.1
+@export_range(0.0, 10.0, 0.1) var camera_height: float = 1.1:
+	set(value):
+		camera_height = value
+		if is_node_ready():
+			_apply_camera_layout()
 ## Propeller spin rate in radians per second.
 @export_range(0.0, 120.0, 1.0) var propeller_spin_speed: float = 28.0
 
@@ -91,12 +99,16 @@ func _physics_process(delta: float) -> void:
 	var horizontal_target := wish_direction * speed_cap
 
 	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
-	var horizontal_rate := acceleration if move_input != Vector2.ZERO else deceleration
+	# Anything above the current ceiling is momentum being shed, so it uses
+	# `deceleration` even while a movement key is held. Without this, releasing
+	# boost would bleed off at `acceleration` and lowering `deceleration` to
+	# soften the fall-off would do nothing.
+	var shedding_overspeed := horizontal.length() > speed_cap
+	var building_speed := move_input != Vector2.ZERO and not shedding_overspeed
+	var horizontal_rate := acceleration if building_speed else deceleration
 	horizontal = horizontal.move_toward(horizontal_target, horizontal_rate * delta)
-	# Momentum is deliberately left to bleed off at `deceleration` when boost is
-	# released, so letting go of the key eases down instead of snapping. This
-	# hard ceiling is the guard that keeps the speed invariant true by
-	# construction even if velocity is ever set from outside this script.
+	# This hard ceiling keeps the speed invariant true by construction even if
+	# velocity is ever assigned from outside this script.
 	var absolute_ceiling := max_speed * boost_multiplier
 	if horizontal.length() > absolute_ceiling:
 		horizontal = horizontal.normalized() * absolute_ceiling
