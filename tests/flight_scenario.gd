@@ -264,25 +264,44 @@ func _tree_collision_follows_the_drawn_tree(
 
 	# Structural rules are checked on every tree: one badly wired or disabled
 	# collider anywhere in the world is a defect, not just on the one we fly at.
+	var structure_faults: Array[String] = []
 	var trunk_faults: Array[String] = []
 	var canopy_faults: Array[String] = []
 	var gap_faults: Array[String] = []
 	for node in trees:
 		var tree := node as StaticBody3D
 		if tree == null:
-			trunk_faults.append("%s is not a StaticBody3D" % node.name)
+			structure_faults.append("%s is not a StaticBody3D" % node.name)
 			continue
 		var drawn := _drawn_tree(tree)
 		var trunk_collider := tree.get_node_or_null("TrunkCollider") as CollisionShape3D
 		var canopy_collider := tree.get_node_or_null("CanopyCollider") as CollisionShape3D
 		if drawn.is_empty() or trunk_collider == null or canopy_collider == null:
-			trunk_faults.append("%s is missing a mesh or a collider" % tree.name)
+			structure_faults.append("%s is missing a mesh or a collider" % tree.name)
 			continue
+		var shape_count := 0
+		for part in tree.get_children():
+			if part is CollisionShape3D:
+				shape_count += 1
+		if shape_count != 2:
+			structure_faults.append(
+				"%s carries %d collision shapes; only the trunk and canopy are verified"
+				% [tree.name, shape_count]
+			)
 		var trunk_shape := trunk_collider.shape as CylinderShape3D
 		var canopy_shape := canopy_collider.shape as SphereShape3D
 		if trunk_shape == null or canopy_shape == null:
-			trunk_faults.append("%s has an unexpected collider shape type" % tree.name)
+			structure_faults.append("%s has an unexpected collider shape type" % tree.name)
 			continue
+		# A rotated cylinder has scale (1,1,1) and nominal dimensions while
+		# lying across a completely different volume, so orientation counts.
+		if not trunk_collider.global_transform.basis.y.normalized().is_equal_approx(
+			tree.global_transform.basis.y.normalized()
+		):
+			trunk_faults.append(
+				"%s trunk collider is tilted off the tree axis (up vector %s)"
+				% [tree.name, trunk_collider.global_transform.basis.y.normalized()]
+			)
 
 		var trunk_radius := _scaled_radius(trunk_collider, trunk_shape.radius)
 		var trunk_height := _scaled_height(trunk_collider, trunk_shape.height)
@@ -325,6 +344,11 @@ func _tree_collision_follows_the_drawn_tree(
 				]
 			)
 
+	_check(
+		"every_tree_is_wired_as_expected",
+		structure_faults.is_empty(),
+		"%d trees checked; %s" % [trees.size(), "all wired" if structure_faults.is_empty() else "; ".join(structure_faults)],
+	)
 	_check(
 		"every_trunk_collider_matches_its_drawn_trunk",
 		trunk_faults.is_empty(),

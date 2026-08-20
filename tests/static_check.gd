@@ -74,12 +74,30 @@ func _initialize() -> void:
 			continue
 		var expected: int = REQUIRED_ACTIONS[action]
 		var bound: Array[int] = []
+		var usable := false
+		var modifier_only := false
 		for event in events:
-			if event is InputEventKey:
-				bound.append((event as InputEventKey).physical_keycode)
-		# The rule is that the documented key is bound, not that it is the only
-		# one: adding an arrow key next to W keeps the README's table true.
-		if not bound.has(expected):
+			if not (event is InputEventKey):
+				continue
+			var key := event as InputEventKey
+			bound.append(key.physical_keycode)
+			if key.physical_keycode != expected:
+				continue
+			# Godot ignores modifiers on the incoming event but requires any
+			# modifier stored on the binding to be held. A binding saved with
+			# Ctrl set is therefore dead on a plain key press.
+			if key.get_modifiers_mask() == 0:
+				usable = true
+			else:
+				modifier_only = true
+		# The rule is that the documented key is bound and usable on its own,
+		# not that it is the only binding: an arrow key next to W is fine.
+		if modifier_only and not usable:
+			failures.append(
+				"input action %s binds %d (%s) only with modifiers held, so a plain key press does nothing"
+				% [action, expected, OS.get_keycode_string(expected)]
+			)
+		elif not usable:
 			failures.append(
 				"input action %s is bound to physical keycodes %s, expected to include %d (%s)"
 				% [action, bound, expected, OS.get_keycode_string(expected)]
