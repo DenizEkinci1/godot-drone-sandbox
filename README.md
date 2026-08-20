@@ -105,7 +105,8 @@ Dördü de gerçek Godot motorunu çalıştırır; ilk üçü headless, sonuncus
 bir pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
 
 Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, dokuz eylemin
-her biri beklenen fiziksel tuşa bağlı mı:
+her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir, tabloda
+yazan tuşun bağlı kalması yeterlidir):
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/static_check.gd

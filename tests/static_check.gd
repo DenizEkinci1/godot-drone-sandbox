@@ -73,24 +73,20 @@ func _initialize() -> void:
 			failures.append("input action has no bound event: %s" % action)
 			continue
 		var expected: int = REQUIRED_ACTIONS[action]
-		var key_events: Array[InputEventKey] = []
+		var bound: Array[int] = []
 		for event in events:
 			if event is InputEventKey:
-				key_events.append(event as InputEventKey)
-		if key_events.size() != 1:
+				bound.append((event as InputEventKey).physical_keycode)
+		# The rule is that the documented key is bound, not that it is the only
+		# one: adding an arrow key next to W keeps the README's table true.
+		if not bound.has(expected):
 			failures.append(
-				"input action %s has %d key bindings, expected exactly 1"
-				% [action, key_events.size()]
-			)
-			continue
-		var bound: int = key_events[0].physical_keycode
-		if bound != expected:
-			failures.append(
-				"input action %s is bound to physical keycode %d, expected %d (%s)"
+				"input action %s is bound to physical keycodes %s, expected to include %d (%s)"
 				% [action, bound, expected, OS.get_keycode_string(expected)]
 			)
 		else:
-			print("  action %-16s -> %s" % [action, events[0].as_text()])
+			var extra := " (+%d more binding(s))" % (bound.size() - 1) if bound.size() > 1 else ""
+			print("  action %-16s -> %s%s" % [action, OS.get_keycode_string(expected), extra])
 
 	var main_scene := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	var main_scene_state := "OK"

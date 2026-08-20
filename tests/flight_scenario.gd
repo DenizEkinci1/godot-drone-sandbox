@@ -244,69 +244,122 @@ func _a_block_stops_forward_flight(
 
 ## A tree must block the drone where the tree is *drawn*, and nowhere else.
 ##
-## Every expectation below is derived from the trunk and leaf meshes, never from
-## the colliders under test. Deriving them from the collider would let a phantom
-## collider move the test lane along with it and still report PASS.
+## Two rules keep this honest. Expectations come from the trunk and leaf meshes,
+## never from the colliders under test, so a phantom collider cannot move the
+## test lane along with itself. And dimensions are compared after node scale, so
+## a collider cannot be inflated by scaling the node while its shape resource
+## still reads the right number.
 func _tree_collision_follows_the_drawn_tree(
 	main: Node, drone: DroneScript, hull: CylinderShape3D
 ) -> void:
-	var tree := main.get_node_or_null("Trees/Tree1") as StaticBody3D
-	_check("world_has_tree_placeholders", tree != null, "Trees/Tree1 present")
-	if tree == null:
+	var trees_root := main.get_node_or_null("Trees")
+	var trees: Array[Node] = trees_root.get_children() if trees_root != null else []
+	_check(
+		"world_has_tree_placeholders",
+		trees_root != null and not trees.is_empty(),
+		"%d tree placeholders" % trees.size(),
+	)
+	if trees.is_empty():
 		return
-	var trunk_node := tree.get_node("Trunk") as MeshInstance3D
-	var leaves_node := tree.get_node("Leaves") as MeshInstance3D
-	var trunk_mesh := trunk_node.mesh as CylinderMesh
-	var leaves_mesh := leaves_node.mesh as SphereMesh
-	var drawn_trunk_radius := maxf(trunk_mesh.top_radius, trunk_mesh.bottom_radius)
-	var drawn_canopy_radius := leaves_mesh.radius
 
-	var trunk_collider := tree.get_node("TrunkCollider") as CollisionShape3D
-	var canopy_collider := tree.get_node("CanopyCollider") as CollisionShape3D
-	var trunk_shape := trunk_collider.shape as CylinderShape3D
-	var canopy_shape := canopy_collider.shape as SphereShape3D
+	# Structural rules are checked on every tree: one badly wired or disabled
+	# collider anywhere in the world is a defect, not just on the one we fly at.
+	var trunk_faults: Array[String] = []
+	var canopy_faults: Array[String] = []
+	var gap_faults: Array[String] = []
+	for node in trees:
+		var tree := node as StaticBody3D
+		if tree == null:
+			trunk_faults.append("%s is not a StaticBody3D" % node.name)
+			continue
+		var drawn := _drawn_tree(tree)
+		var trunk_collider := tree.get_node_or_null("TrunkCollider") as CollisionShape3D
+		var canopy_collider := tree.get_node_or_null("CanopyCollider") as CollisionShape3D
+		if drawn.is_empty() or trunk_collider == null or canopy_collider == null:
+			trunk_faults.append("%s is missing a mesh or a collider" % tree.name)
+			continue
+		var trunk_shape := trunk_collider.shape as CylinderShape3D
+		var canopy_shape := canopy_collider.shape as SphereShape3D
+		if trunk_shape == null or canopy_shape == null:
+			trunk_faults.append("%s has an unexpected collider shape type" % tree.name)
+			continue
+
+		var trunk_radius := _scaled_radius(trunk_collider, trunk_shape.radius)
+		var trunk_height := _scaled_height(trunk_collider, trunk_shape.height)
+		var trunk_y := trunk_collider.global_position.y - tree.global_position.y
+		if (
+			trunk_collider.disabled
+			or absf(trunk_radius - drawn["trunk_radius"]) > 0.05
+			or absf(trunk_height - drawn["trunk_height"]) > 0.05
+			or absf(trunk_y - drawn["trunk_y"]) > 0.05
+		):
+			trunk_faults.append(
+				"%s collider r=%.3f h=%.3f y=%.3f disabled=%s vs drawn r=%.3f h=%.3f y=%.3f" % [
+					tree.name, trunk_radius, trunk_height, trunk_y, trunk_collider.disabled,
+					drawn["trunk_radius"], drawn["trunk_height"], drawn["trunk_y"],
+				]
+			)
+
+		var canopy_radius := _scaled_radius(canopy_collider, canopy_shape.radius)
+		var canopy_y := canopy_collider.global_position.y - tree.global_position.y
+		if (
+			canopy_collider.disabled
+			or absf(canopy_radius - drawn["canopy_radius"]) > 0.05
+			or absf(canopy_y - drawn["canopy_y"]) > 0.05
+		):
+			canopy_faults.append(
+				"%s collider r=%.3f y=%.3f disabled=%s vs drawn r=%.3f y=%.3f" % [
+					tree.name, canopy_radius, canopy_y, canopy_collider.disabled,
+					drawn["canopy_radius"], drawn["canopy_y"],
+				]
+			)
+
+		# Without an overlap there is an open band between the trunk cap and the
+		# underside of the canopy sphere.
+		var trunk_top := trunk_y + trunk_height * 0.5
+		var canopy_bottom := canopy_y - canopy_radius
+		if canopy_bottom > trunk_top:
+			gap_faults.append(
+				"%s: canopy starts at y=%.3f above trunk top y=%.3f" % [
+					tree.name, canopy_bottom, trunk_top,
+				]
+			)
+
 	_check(
-		"trunk_collider_matches_the_drawn_trunk",
-		absf(trunk_shape.radius - drawn_trunk_radius) <= 0.05
-			and absf(trunk_shape.height - trunk_mesh.height) <= 0.05
-			and absf(trunk_collider.position.y - trunk_node.position.y) <= 0.05,
-		"collider r=%.3f h=%.3f y=%.3f vs drawn r=%.3f h=%.3f y=%.3f" % [
-			trunk_shape.radius, trunk_shape.height, trunk_collider.position.y,
-			drawn_trunk_radius, trunk_mesh.height, trunk_node.position.y,
-		],
+		"every_trunk_collider_matches_its_drawn_trunk",
+		trunk_faults.is_empty(),
+		"%d trees checked; %s" % [trees.size(), "all match" if trunk_faults.is_empty() else "; ".join(trunk_faults)],
 	)
 	_check(
-		"canopy_collider_matches_the_drawn_canopy",
-		absf(canopy_shape.radius - drawn_canopy_radius) <= 0.05
-			and absf(canopy_collider.position.y - leaves_node.position.y) <= 0.05,
-		"collider r=%.3f y=%.3f vs drawn r=%.3f y=%.3f" % [
-			canopy_shape.radius, canopy_collider.position.y,
-			drawn_canopy_radius, leaves_node.position.y,
-		],
+		"every_canopy_collider_matches_its_drawn_canopy",
+		canopy_faults.is_empty(),
+		"%d trees checked; %s" % [trees.size(), "all match" if canopy_faults.is_empty() else "; ".join(canopy_faults)],
 	)
-	# The shapes must overlap vertically, or a band of the trunk would be open
-	# air between the trunk cap and the underside of the canopy sphere.
-	var trunk_top := trunk_collider.position.y + trunk_shape.height * 0.5
-	var canopy_bottom := canopy_collider.position.y - canopy_shape.radius
 	_check(
-		"trunk_and_canopy_colliders_leave_no_gap",
-		canopy_bottom <= trunk_top,
-		"canopy starts at y=%.3f, trunk ends at y=%.3f" % [canopy_bottom, trunk_top],
+		"no_tree_leaves_a_gap_between_trunk_and_canopy",
+		gap_faults.is_empty(),
+		"%d trees checked; %s" % [trees.size(), "no gaps" if gap_faults.is_empty() else "; ".join(gap_faults)],
 	)
 
-	var lane_offset := drawn_trunk_radius + hull.radius + 0.25
+	# Behavioural rules are flown against the first tree.
+	var subject := trees[0] as StaticBody3D
+	var drawn_subject := _drawn_tree(subject)
+	if drawn_subject.is_empty():
+		return
+	var lane_offset: float = drawn_subject["trunk_radius"] + hull.radius + 0.25
 	_check(
 		"the_test_lane_would_be_blocked_by_a_canopy_sized_collider",
-		lane_offset < drawn_canopy_radius + hull.radius,
+		lane_offset < drawn_subject["canopy_radius"] + hull.radius,
 		"lane %.3f m from the trunk axis, canopy reach %.3f m" % [
-			lane_offset, drawn_canopy_radius + hull.radius,
+			lane_offset, drawn_subject["canopy_radius"] + hull.radius,
 		],
 	)
 
-	# Below the canopy, just outside the drawn trunk: this lane must be clear.
 	drone.reset_to_spawn()
 	await _advance(2)
-	drone.global_position = Vector3(tree.global_position.x + lane_offset, 1.0, tree.global_position.z + 12.0)
+	drone.global_position = Vector3(
+		subject.global_position.x + lane_offset, 1.0, subject.global_position.z + 12.0
+	)
 	drone.velocity = Vector3.ZERO
 	await _advance(2)
 	Input.action_press("move_forward")
@@ -316,21 +369,52 @@ func _tree_collision_follows_the_drawn_tree(
 	_evidence["tree_lane_end_z"] = passed_z
 	_check(
 		"low_flight_passes_beside_a_trunk",
-		passed_z < tree.global_position.z - 4.0,
+		passed_z < subject.global_position.z - 4.0,
 		"reached z=%.3f flying past a trunk drawn at r=%.2f, lane %.3f m out" % [
-			passed_z, drawn_trunk_radius, lane_offset,
+			passed_z, drawn_subject["trunk_radius"], lane_offset,
 		],
 	)
 
-	# Head-on at trunk height and again at canopy height: each must stop where
-	# the drawing says, so a fatter or thinner collider fails.
 	await _head_on_stop_matches_the_drawing(
-		drone, tree, hull, "trunk", trunk_node.position.y, drawn_trunk_radius
+		drone, subject, hull, "trunk", drawn_subject["trunk_y"], drawn_subject["trunk_radius"]
 	)
 	await _head_on_stop_matches_the_drawing(
-		drone, tree, hull, "canopy", leaves_node.position.y, drawn_canopy_radius
+		drone, subject, hull, "canopy", drawn_subject["canopy_y"], drawn_subject["canopy_radius"]
 	)
 	_release_all()
+
+
+## Dimensions of the meshes a player actually sees, in tree-local metres and
+## after node scale. Empty when the tree is not built as expected.
+func _drawn_tree(tree: Node3D) -> Dictionary:
+	var trunk_node := tree.get_node_or_null("Trunk") as MeshInstance3D
+	var leaves_node := tree.get_node_or_null("Leaves") as MeshInstance3D
+	if trunk_node == null or leaves_node == null:
+		return {}
+	var trunk_mesh := trunk_node.mesh as CylinderMesh
+	var leaves_mesh := leaves_node.mesh as SphereMesh
+	if trunk_mesh == null or leaves_mesh == null:
+		return {}
+	return {
+		"trunk_radius": _scaled_radius(
+			trunk_node, maxf(trunk_mesh.top_radius, trunk_mesh.bottom_radius)
+		),
+		"trunk_height": _scaled_height(trunk_node, trunk_mesh.height),
+		"trunk_y": trunk_node.global_position.y - tree.global_position.y,
+		"canopy_radius": _scaled_radius(leaves_node, leaves_mesh.radius),
+		"canopy_y": leaves_node.global_position.y - tree.global_position.y,
+	}
+
+
+## A radius as it exists in the world: a node scaled up is bigger than its shape
+## resource claims, which is exactly how a phantom collider hides.
+func _scaled_radius(node: Node3D, radius: float) -> float:
+	var node_scale := node.global_transform.basis.get_scale()
+	return radius * maxf(absf(node_scale.x), absf(node_scale.z))
+
+
+func _scaled_height(node: Node3D, height: float) -> float:
+	return height * absf(node.global_transform.basis.get_scale().y)
 
 
 ## Flies straight at the tree axis at one height and requires the stop distance
@@ -346,7 +430,9 @@ func _head_on_stop_matches_the_drawing(
 ) -> void:
 	drone.reset_to_spawn()
 	await _advance(2)
-	drone.global_position = Vector3(tree.global_position.x, height, tree.global_position.z + 12.0)
+	drone.global_position = Vector3(
+		tree.global_position.x, tree.global_position.y + height, tree.global_position.z + 12.0
+	)
 	drone.velocity = Vector3.ZERO
 	await _advance(2)
 	Input.action_press("move_forward")
