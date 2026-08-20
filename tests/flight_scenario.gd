@@ -242,9 +242,11 @@ func _a_block_stops_forward_flight(
 	_release_all()
 
 
-## A tree must block the drone where the tree is drawn, and nowhere else. A
-## single canopy-wide collider running to the ground would put an invisible wall
-## around every trunk at flying height.
+## A tree must block the drone where the tree is *drawn*, and nowhere else.
+##
+## Every expectation below is derived from the trunk and leaf meshes, never from
+## the colliders under test. Deriving them from the collider would let a phantom
+## collider move the test lane along with it and still report PASS.
 func _tree_collision_follows_the_drawn_tree(
 	main: Node, drone: DroneScript, hull: CylinderShape3D
 ) -> void:
@@ -252,18 +254,56 @@ func _tree_collision_follows_the_drawn_tree(
 	_check("world_has_tree_placeholders", tree != null, "Trees/Tree1 present")
 	if tree == null:
 		return
-	var trunk := (tree.get_node("TrunkCollider") as CollisionShape3D).shape as CylinderShape3D
-	var canopy := (tree.get_node("CanopyCollider") as CollisionShape3D).shape as SphereShape3D
-	var lane_offset := trunk.radius + hull.radius + 0.25
+	var trunk_node := tree.get_node("Trunk") as MeshInstance3D
+	var leaves_node := tree.get_node("Leaves") as MeshInstance3D
+	var trunk_mesh := trunk_node.mesh as CylinderMesh
+	var leaves_mesh := leaves_node.mesh as SphereMesh
+	var drawn_trunk_radius := maxf(trunk_mesh.top_radius, trunk_mesh.bottom_radius)
+	var drawn_canopy_radius := leaves_mesh.radius
+
+	var trunk_collider := tree.get_node("TrunkCollider") as CollisionShape3D
+	var canopy_collider := tree.get_node("CanopyCollider") as CollisionShape3D
+	var trunk_shape := trunk_collider.shape as CylinderShape3D
+	var canopy_shape := canopy_collider.shape as SphereShape3D
+	_check(
+		"trunk_collider_matches_the_drawn_trunk",
+		absf(trunk_shape.radius - drawn_trunk_radius) <= 0.05
+			and absf(trunk_shape.height - trunk_mesh.height) <= 0.05
+			and absf(trunk_collider.position.y - trunk_node.position.y) <= 0.05,
+		"collider r=%.3f h=%.3f y=%.3f vs drawn r=%.3f h=%.3f y=%.3f" % [
+			trunk_shape.radius, trunk_shape.height, trunk_collider.position.y,
+			drawn_trunk_radius, trunk_mesh.height, trunk_node.position.y,
+		],
+	)
+	_check(
+		"canopy_collider_matches_the_drawn_canopy",
+		absf(canopy_shape.radius - drawn_canopy_radius) <= 0.05
+			and absf(canopy_collider.position.y - leaves_node.position.y) <= 0.05,
+		"collider r=%.3f y=%.3f vs drawn r=%.3f y=%.3f" % [
+			canopy_shape.radius, canopy_collider.position.y,
+			drawn_canopy_radius, leaves_node.position.y,
+		],
+	)
+	# The shapes must overlap vertically, or a band of the trunk would be open
+	# air between the trunk cap and the underside of the canopy sphere.
+	var trunk_top := trunk_collider.position.y + trunk_shape.height * 0.5
+	var canopy_bottom := canopy_collider.position.y - canopy_shape.radius
+	_check(
+		"trunk_and_canopy_colliders_leave_no_gap",
+		canopy_bottom <= trunk_top,
+		"canopy starts at y=%.3f, trunk ends at y=%.3f" % [canopy_bottom, trunk_top],
+	)
+
+	var lane_offset := drawn_trunk_radius + hull.radius + 0.25
 	_check(
 		"the_test_lane_would_be_blocked_by_a_canopy_sized_collider",
-		lane_offset < canopy.radius + hull.radius,
+		lane_offset < drawn_canopy_radius + hull.radius,
 		"lane %.3f m from the trunk axis, canopy reach %.3f m" % [
-			lane_offset, canopy.radius + hull.radius,
+			lane_offset, drawn_canopy_radius + hull.radius,
 		],
 	)
 
-	# Below the canopy, just outside the trunk: this lane must be clear.
+	# Below the canopy, just outside the drawn trunk: this lane must be clear.
 	drone.reset_to_spawn()
 	await _advance(2)
 	drone.global_position = Vector3(tree.global_position.x + lane_offset, 1.0, tree.global_position.z + 12.0)
@@ -277,28 +317,51 @@ func _tree_collision_follows_the_drawn_tree(
 	_check(
 		"low_flight_passes_beside_a_trunk",
 		passed_z < tree.global_position.z - 4.0,
-		"reached z=%.3f flying past a trunk at z=%.2f" % [passed_z, tree.global_position.z],
+		"reached z=%.3f flying past a trunk drawn at r=%.2f, lane %.3f m out" % [
+			passed_z, drawn_trunk_radius, lane_offset,
+		],
 	)
 
-	# Straight at the trunk it must still stop.
+	# Head-on at trunk height and again at canopy height: each must stop where
+	# the drawing says, so a fatter or thinner collider fails.
+	await _head_on_stop_matches_the_drawing(
+		drone, tree, hull, "trunk", trunk_node.position.y, drawn_trunk_radius
+	)
+	await _head_on_stop_matches_the_drawing(
+		drone, tree, hull, "canopy", leaves_node.position.y, drawn_canopy_radius
+	)
+	_release_all()
+
+
+## Flies straight at the tree axis at one height and requires the stop distance
+## to match the drawn radius plus the drone hull, within a tolerance that admits
+## a slightly generous collider but not a phantom one.
+func _head_on_stop_matches_the_drawing(
+	drone: DroneScript,
+	tree: Node3D,
+	hull: CylinderShape3D,
+	label: String,
+	height: float,
+	drawn_radius: float,
+) -> void:
 	drone.reset_to_spawn()
 	await _advance(2)
-	drone.global_position = Vector3(tree.global_position.x, 1.0, tree.global_position.z + 12.0)
+	drone.global_position = Vector3(tree.global_position.x, height, tree.global_position.z + 12.0)
 	drone.velocity = Vector3.ZERO
 	await _advance(2)
 	Input.action_press("move_forward")
 	await _advance(180)
 	Input.action_release("move_forward")
-	var stopped_z := drone.global_position.z
-	_evidence["tree_head_on_stop_z"] = stopped_z
+	var stop_distance := drone.global_position.z - tree.global_position.z
+	var expected := drawn_radius + hull.radius
+	_evidence["tree_%s_stop_distance" % label] = stop_distance
 	_check(
-		"a_trunk_still_stops_a_head_on_flight",
-		stopped_z >= tree.global_position.z + trunk.radius + hull.radius - 0.05,
-		"stopped at z=%.3f, trunk axis z=%.2f, expected stop %.3f" % [
-			stopped_z, tree.global_position.z, tree.global_position.z + trunk.radius + hull.radius,
+		"the_%s_stops_a_head_on_flight_where_it_is_drawn" % label,
+		absf(stop_distance - expected) <= 0.15,
+		"stopped %.4f m from the axis at y=%.2f; the drawing implies %.4f m" % [
+			stop_distance, height, expected,
 		],
 	)
-	_release_all()
 
 
 func _flight_follows_the_nose_after_a_mouse_turn(drone: DroneScript) -> void:
@@ -372,6 +435,11 @@ func _finish() -> void:
 	# business-authority: DroneController drives every assertion above.
 	# persistence: this proof is written to disk and read back before exiting.
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
+	_evidence["persistence_scope"] = (
+		"Filesystem only: this scenario writes its proof artifact and reads it back, "
+		+ "and fails closed if either step fails. The delivered project persists no "
+		+ "game state; save files are an explicit exclusion of this task."
+	)
 	_evidence["checks"] = _checks
 	_evidence["failures"] = _failures
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"

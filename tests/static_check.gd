@@ -73,11 +73,17 @@ func _initialize() -> void:
 			failures.append("input action has no bound event: %s" % action)
 			continue
 		var expected: int = REQUIRED_ACTIONS[action]
-		var bound: int = -1
+		var key_events: Array[InputEventKey] = []
 		for event in events:
 			if event is InputEventKey:
-				bound = (event as InputEventKey).physical_keycode
-				break
+				key_events.append(event as InputEventKey)
+		if key_events.size() != 1:
+			failures.append(
+				"input action %s has %d key bindings, expected exactly 1"
+				% [action, key_events.size()]
+			)
+			continue
+		var bound: int = key_events[0].physical_keycode
 		if bound != expected:
 			failures.append(
 				"input action %s is bound to physical keycode %d, expected %d (%s)"

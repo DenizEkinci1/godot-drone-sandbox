@@ -48,6 +48,11 @@ Hepsi `Drone` düğümündeki `DroneController` üzerinde `@export` olarak
 tanımlıdır; Inspector'dan değiştirebilirsiniz. Bu değerlerin kod içinde ikinci
 bir kopyası yoktur — sahne, HUD ve testler değeri buradan okur.
 
+Bunun bir yan etkisi var: `camera_distance` ve `camera_height` sahne dosyasında
+saklanmadığı için, `drone.tscn`'i editörde açtığınızda kamera kolu Godot'un
+varsayılan 1.0 uzunluğunda görünür. Oyun çalıştığı anda export değerleri
+uygulanır ve kamera doğru yere geçer.
+
 | Parametre | Varsayılan | Etkisi |
 | --- | --- | --- |
 | `max_speed` | 18.0 | Boost'suz maksimum yatay hız (m/s) |
@@ -61,7 +66,7 @@ bir kopyası yoktur — sahne, HUD ve testler değeri buradan okur.
 | `max_pitch_degrees` | 35.0 | Kameranın bakabileceği en yukarı açı |
 | `max_tilt_degrees` | 18.0 | Tam hızda görsel yatma açısı |
 | `tilt_response` | 7.0 | Yatmanın hıza ne kadar çabuk uyduğu |
-| `camera_distance` | 6.0 | Takip kamerasının drone'a uzaklığı (m) |
+| `camera_distance` | 6.0 | Takip kamerasının drone'a uzaklığı (m) — sahnede kopyası yoktur, çalışma anında uygulanır |
 | `camera_height` | 1.1 | Kamera kolunun drone üzerindeki yüksekliği (m) |
 | `propeller_spin_speed` | 28.0 | Pervane dönüş hızı (rad/s) |
 
