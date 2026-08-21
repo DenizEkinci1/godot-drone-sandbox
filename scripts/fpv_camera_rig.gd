@@ -326,6 +326,13 @@ func _grab_feed_image() -> Image:
 		return null
 	if _frames_until_feed_is_drawn > 0:
 		return null
+	# A headless display server cannot hand back an image, and asking anyway
+	# makes the engine log an error with a backtrace on every attempt. This is a
+	# negative test only: a real display server is not a promise that readback
+	# works, so the attempt below still decides capability.
+	if DisplayServer.get_name() == "headless":
+		_capability = FeedCapability.UNAVAILABLE
+		return null
 	var texture := _viewport.get_texture()
 	if texture == null:
 		_capability = FeedCapability.UNAVAILABLE

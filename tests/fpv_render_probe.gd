@@ -30,7 +30,12 @@ const MAX_ADDED_LATE_FRAMES_PER_SECOND := 0.5
 ## Frames of capturing to sample for retained memory, and the ceiling it must
 ## stay under. Unreaped worker tasks grew this by ten megabytes over 900 frames.
 const MEMORY_SAMPLE_FRAMES := 600
-const MAX_MEMORY_GROWTH_BYTES := 2_000_000
+## Growth beyond what the ring legitimately holds. A single retained 320x180
+## readback is about 180 KB, so this catches even a partial failure to reap.
+const MAX_UNACCOUNTED_GROWTH_BYTES := 400_000
+## The ordering check drives a larger frame so the encode outlives the gap.
+const ORDERING_FEED_SIDE := 1280
+const ORDERING_GAP_FRAMES := 2
 ## The feed may add at most this fraction of one frame budget, measured as
 ## render time rather than as a ratio of vsync-pinned means.
 const MAX_ADDED_FRAME_FRACTION := 0.10
@@ -342,7 +347,13 @@ func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubVi
 	rig.call("clear_buffer")
 	var drone := rig.get_parent().get_parent() as Node3D
 	drone.call("reset_to_spawn")
-	await _advance(4)
+	# A 320x180 encode finishes within a couple of frames, so a plain drain
+	# would collect it and the wait would never be exercised. A larger frame
+	# keeps the encode in flight across the gap, which is the case the flush
+	# exists for.
+	var original_resolution: Vector2i = rig.get("fpv_resolution")
+	rig.set("fpv_resolution", Vector2i(ORDERING_FEED_SIDE, ORDERING_FEED_SIDE * 9 / 16))
+	await _advance(8)
 	var origin := drone.global_position
 
 	# The race only exists while the cadence frame is still in the queue. The
@@ -359,7 +370,7 @@ func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubVi
 	# driven explicitly; otherwise the two readbacks look identical and the
 	# ordering check has nothing to tell apart.
 	rig.call("_sync_camera_pose")
-	await _advance(4)
+	await _advance(ORDERING_GAP_FRAMES)
 	var second_view := viewport.get_texture().get_image()
 	rig.call("capture_now")
 	rig.set_process(true)
@@ -388,8 +399,10 @@ func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubVi
 			_mean_difference(newest, second_view), _mean_difference(newest, first_view)])
 	_evidence["ring_order_oldest_to_first_view"] = oldest_to_first
 	_evidence["ring_order_oldest_to_second_view"] = oldest_to_second
+	rig.set("fpv_resolution", original_resolution)
 	rig.set("capture_enabled", capture_was_on)
 	rig.call("clear_buffer")
+	await _advance(4)
 
 
 ## Each capture hands a full RGBA readback to a worker task. A task record is
@@ -406,10 +419,15 @@ func _the_worker_path_does_not_retain_captured_images(rig: Node3D) -> void:
 	var after := Performance.get_monitor(Performance.MEMORY_STATIC)
 	var growth := after - before
 	var ring_bytes: int = rig.call("get_buffered_byte_count")
+	# The ring is supposed to hold frames, so it is not leak. What must not grow
+	# is everything else: a retained readback is roughly 0.76x a raw RGBA frame,
+	# far larger than the encoded PNG the ring keeps.
+	var unaccounted := growth - ring_bytes
 	_check("capturing_does_not_retain_the_readback_images",
-		growth < MAX_MEMORY_GROWTH_BYTES,
-		"static memory grew %d bytes over %d capturing frames while the ring holds %d" % [
-			growth, MEMORY_SAMPLE_FRAMES, ring_bytes])
+		unaccounted < MAX_UNACCOUNTED_GROWTH_BYTES,
+		"static memory grew %d bytes over %d capturing frames, of which the ring legitimately holds %d, leaving %d unaccounted against a %d allowance" % [
+			growth, MEMORY_SAMPLE_FRAMES, ring_bytes, unaccounted, MAX_UNACCOUNTED_GROWTH_BYTES])
+	_evidence["memory_unaccounted_bytes"] = unaccounted
 	_evidence["memory_growth_while_capturing_bytes"] = growth
 	_evidence["memory_sample_frames"] = MEMORY_SAMPLE_FRAMES
 	rig.call("clear_buffer")
@@ -503,6 +521,10 @@ func _the_feed_costs_less_than_the_agreed_budget(
 		"the feed adds %.4f ms of render time (%.4f ms without, %.4f ms with) against a %.4f ms allowance" % [
 			added_ms, render_cost["without_ms"], render_cost["with_ms"],
 			frame_budget_ms * MAX_ADDED_FRAME_FRACTION])
+	_check("the_render_cost_instrument_can_see_the_feed",
+		render_cost["with_ms"] > render_cost["without_ms"],
+		"force_draw measures %.4f ms with the feed against %.4f ms without it" % [
+			render_cost["with_ms"], render_cost["without_ms"]])
 	_check("the_enabled_configuration_sustains_the_target_rate", fps >= MIN_SUSTAINED_FPS,
 		"%.1f fps with the feed enabled (floor %.0f)" % [fps, MIN_SUSTAINED_FPS])
 
@@ -549,6 +571,7 @@ func _the_feed_costs_less_than_the_agreed_budget(
 	)
 	_evidence["render_cost_ms"] = render_cost
 	_evidence["render_cost_added_ms"] = added_ms
+	_evidence["render_cost_headroom_ms"] = frame_budget_ms * MAX_ADDED_FRAME_FRACTION - added_ms
 	_evidence["render_cost_ratio"] = render_cost["with_ms"] / maxf(render_cost["without_ms"], 0.0001)
 	_evidence["render_cost_note"] = (
 		"Measured through RenderingServer.force_draw, which renders without presenting and is "
@@ -584,7 +607,6 @@ func _measure_capture_cost(rig: Node3D, background: bool) -> Dictionary:
 		var produced := true
 		var before_skips: int = rig.call("get_skipped_capture_count")
 		if background:
-			var before_count: int = rig.call("get_capture_count")
 			rig.call("_capture_in_background")
 			# A tick that skipped because the previous encode was still running
 			# is not a capture and must not be averaged in as one.

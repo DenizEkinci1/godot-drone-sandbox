@@ -193,7 +193,17 @@ sonuç. Encode ana iş parçacığındayken ölçüm **saniyede 3.75 geç kare**
 en kötü kare gösteriyordu; teslim edilen sürüm bunu sıfıra indiriyor.
 
 `capture_now()` bilinçli olarak senkron kalır: çağıran anında bayt istediği için
-okuma ve encode onun iş parçacığında yapılır (~16 ms). Her karede çağırmayın.
+geri okuma ve encode onun iş parçacığında yapılır. Ayrıca, halkanın yakalama
+sırasında kalması için o sırada worker'da encode edilen kare varsa **onu da
+bekler**. Maliyet çözünürlükle hızla büyür:
+
+| `fpv_resolution` | `capture_now()` ortalama | en kötü |
+| --- | --- | --- |
+| 320 × 180 (varsayılan) | ~10 ms | ~15 ms |
+| 1920 × 1080 | ~99 ms | ~126 ms |
+
+Yani her karede çağırmayın; yüksek çözünürlükte tek bir çağrı birkaç kareyi
+bloklar. Otomatik kadans bu yolu kullanmaz — o encode'u worker'a verir.
 
 ## Doğrulama
 
