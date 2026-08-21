@@ -70,6 +70,31 @@ uygulanır ve kamera doğru yere geçer.
 | `camera_height` | 1.1 | Kamera kolunun drone üzerindeki yüksekliği (m) |
 | `propeller_spin_speed` | 28.0 | Pervane dönüş hızı (rad/s) |
 
+### FPV rig (`Drone/VisualPivot/FpvRig`)
+
+| Parametre | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `fpv_resolution` | 320 × 180 | Feed ve yakalanan PNG çözünürlüğü; her kenar 16–1920 arasına kırpılır |
+| `fpv_fov` | 95° | Onboard lensin görüş açısı |
+| `fpv_pitch_degrees` | −12° | Lensin aşağı bakış açısı |
+| `capture_enabled` | açık | Kapalıyken feed görünür kalır, yalnızca yakalama durur |
+| `captures_per_second` | 4.0 | Otomatik yakalama hızı; 2–5 aralığına kırpılır |
+| `buffer_frame_count` | 8 | Halkada tutulan kare sayısı; 1–64 arasına kırpılır |
+
+### FPV paneli (`HUD/FpvPanel`)
+
+| Parametre | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `panel_size` | 320 × 180 | Kenarlık hariç feed alanı |
+| `panel_margin` | 20 × 16 | Sağ üst köşeden uzaklık |
+| `border_width` | 2.0 | Çerçeve kalınlığı |
+| `border_color` | açık gri | Çerçeve rengi |
+| `reserved_left_px` | 340 | Solda HUD'a bırakılan alan; sığmazsa panel gizlenir |
+| `effect_enabled` | açık | Scanline ve gürültüyü açar/kapatır |
+| `scanline_strength` | 0.14 | Çizgilerin koyultma miktarı |
+| `scanline_density` | 90 | Panel yüksekliğine düşen çizgi sayısı |
+| `noise_strength` | 0.05 | Gürültünün genliği |
+
 ## Uçuş modeli
 
 - **Yerçekimi yok.** Dikey hız yalnızca `Q`/`E` ile değişir ve bırakıldığında
@@ -99,10 +124,91 @@ yoktur, her kurulumda birebir aynı görünür.
 Zemin 4000 × 4000 m çizilir ve çarpışma düzlemi sonsuzdur; sis görüş mesafesi
 bunun çok altında kaldığı için pratikte kenara ulaşamazsınız.
 
+## FPV paneli ve kare yakalama
+
+Drone'un burnunda, ana oyun kamerasından bağımsız ikinci bir `Camera3D` var. Bu
+kamera kendi `SubViewport`'una çizer; ana dünyayı paylaşır, yani chase kameranın
+gördüğü sahneyi görür ama ekrana değil kendi dokusuna render eder. Sağ üstteki
+panel bu dokuyu gösterir.
+
+Kamera `VisualPivot`'a bağlıdır: drone öne yattığında görüntü de yatar, yana
+kaydığında yan yatar. Gimbal stabilizasyonu yoktur, FPV karakteri kasıtlıdır.
+
+Panelde hafif bir scanline ve gürültü shader'ı çalışır. Kapatmak veya şiddetini
+değiştirmek için Inspector'daki `FpvPanel` export'larını kullanın; kapatıldığında
+shader bağlı kalır, yalnızca uniform'ları sıfırlanır.
+
+### Kare yakalama
+
+Rig, saniyede 4 kez (2–5 arası ayarlanabilir) mevcut kareyi PNG'ye encode edip
+bellekte tutar. Bu fazda hiçbir şey diske yazılmaz ve hiçbir yere gönderilmez;
+yalnızca altyapı hazırdır.
+
+| Metot | Ne yapar |
+| --- | --- |
+| `capture_now() -> PackedByteArray` | Anlık kareyi encode eder, halkaya ekler ve baytları döndürür. Render cihazı yoksa boş dizi döner ve uyarır. |
+| `get_latest_frame() -> PackedByteArray` | En son yakalanan kare; hiç yakalanmadıysa boş. |
+| `get_buffered_frame(index) -> PackedByteArray` | Halkadaki kare, en eskisi 0. Aralık dışı indeks boş döner. |
+| `get_buffered_frame_count() -> int` | Halkadaki kare sayısı. |
+| `get_buffered_byte_count() -> int` | Halkanın tuttuğu toplam bayt. |
+| `clear_buffer()` | Halkayı boşaltır. |
+
+Halka `buffer_frame_count` kareyi aşmaz; yeni kare geldiğinde **en eski** düşer.
+Varsayılan 8 kare × 320×180 PNG ≈ 150–500 KB; en kötü durumda (64 kare, 1920×1080)
+onlarca MB olabilir. Getirilen kareler kopyadır: döndürülen diziye yazmak halkayı
+bozmaz.
+Bir kare gecikmesi yaşanırsa kaçırılan yakalamalar telafi edilmez — sayaç
+sıfırlanır, böylece ilan edilen hızın üzerine çıkan bir seri oluşmaz.
+
+Üretilen tampon W3C PNG spesifikasyonuna göre doğrulanır: sekiz baytlık imza,
+ilk chunk `IHDR`, son chunk `IEND`, ve geri decode edildiğinde feed
+çözünürlüğünde bir görüntü.
+
+### Ölçülen maliyet
+
+Kolay yol burada işe yaramıyor: macOS/Metal'de ana döngü ekran yenileme hızına
+sabitleniyor — `VSYNC_DISABLED`, `VSYNC_MAILBOX`, `VSYNC_ADAPTIVE` ve
+`Engine.max_fps = 0` hepsi 60.0 FPS veriyor. Bu yüzden "ortalama kare süresi
+oranı" iki monitör sayısını böler ve feed ne kadar pahalı olursa olsun ~1.00
+okur. Godot'un görünüm başına GPU zamanlayıcısı da bu backend'de 0.0 ms
+raporluyor.
+
+Ölçülen ve iddia edilen üç şey şunlar:
+
+| Ölçüt | Hedef | Ölçülen |
+| --- | --- | --- |
+| Kare hızı | ≥ 55 FPS | 60 FPS (sabitken) / 145 FPS (serbestken) |
+| Feed'in eklediği geç kare | ≤ 0.5 /s | **0.00 /s** |
+| Feed'in eklediği render süresi | ≤ 1.67 ms (bütçenin %10'u) | **0.32–0.36 ms** |
+
+Eklenen süre `RenderingServer.force_draw` ile ölçülür: bu, kareyi ekrana
+sunmadan render ettiği için ekran yenilemesi ölçümü kilitlemez.
+
+Ham render oranı bilgi olarak kaydedilir, iddia edilmez: ikinci bir kamera
+dünyayı yeniden çizdiği için render işi yaklaşık ikiye katlanır (0.43 → 0.79 ms),
+ancak render karenin küçük bir parçası olduğundan kare bütçesi bunu soğurur.
+
+Bu, otomatik yakalamanın PNG encode'unu bir worker thread'e taşıdıktan sonraki
+sonuç. Encode ana iş parçacığındayken ölçüm **saniyede 3.75 geç kare** ve 28 ms
+en kötü kare gösteriyordu; teslim edilen sürüm bunu sıfıra indiriyor.
+
+`capture_now()` bilinçli olarak senkron kalır: çağıran anında bayt istediği için
+geri okuma ve encode onun iş parçacığında yapılır. Ayrıca, halkanın yakalama
+sırasında kalması için o sırada worker'da encode edilen kare varsa **onu da
+bekler**. Maliyet çözünürlükle hızla büyür:
+
+| `fpv_resolution` | `capture_now()` ortalama | en kötü |
+| --- | --- | --- |
+| 320 × 180 (varsayılan) | ~10 ms | ~15 ms |
+| 1920 × 1080 | ~99 ms | ~126 ms |
+
+Yani her karede çağırmayın; yüksek çözünürlükte tek bir çağrı birkaç kareyi
+bloklar. Otomatik kadans bu yolu kullanmaz — o encode'u worker'a verir.
+
 ## Doğrulama
 
-Dördü de gerçek Godot motorunu çalıştırır; ilk üçü headless, sonuncusu gerçek
-bir pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
+Yedisi de gerçek Godot motorunu çalıştırır; beşi headless, ikisi gerçek bir
+pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
 
 Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, dokuz eylemin
 her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir, tabloda
@@ -133,6 +239,29 @@ Gerçek render: takip karesi ve tepeden helipad karesi kaydedilir, halkaların v
 bash tools/godot.sh --path . --script res://tests/render_probe.gd
 ```
 
+FPV rig'in sınırları: montaj noktası, feed'in canlı ve paylaşılan olması, hız
+kırpması, halka tabanı, cihazsız ortamda boş tampon ve kadans kapısı:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/fpv_unit_test.gd
+```
+
+Kurulu sahnede FPV bağlantısı: rig'in pivota bağlı olması, panelin HUD'da ve
+mevcut göstergelerin dışında durması, chase kameranın ekranın sahibi kalması,
+shader'ın gerçekten derlenmesi ve cihazsız ortamda yakalamanın kapanması:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd
+```
+
+Gerçek pencerede FPV: panelin ana görüntüyü değil onboard lensi gösterdiği,
+feed'in drone'u takip ettiği, tamponun spec'e uygun PNG olduğu, halkanın en
+eskiyi düşürdüğü ve kare süresi bütçesinin tutturulduğu ölçülür:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd
+```
+
 ## Proje yapısı
 
 ```
@@ -140,9 +269,13 @@ project.godot              proje ayarları ve InputMap eylemleri
 scenes/main.tscn           test dünyası, drone örneği ve HUD
 scenes/drone.tscn          gövde, kollar, pervaneler, çarpışma, kamera kolu
 scenes/helipad.tscn        kırmızı-beyaz halkalar ve H işareti
+scenes/fpv_panel.tscn      ekrandaki FPV yayın paneli
 scripts/drone_controller.gd  uçuş, bakış ve yatma otoritesi
 scripts/drone_hud.gd       hız ve irtifa göstergesi
 scripts/session_controller.gd  yalnızca imleç politikası
+scripts/fpv_camera_rig.gd  onboard kamera, feed ve PNG yakalama tamponu
+scripts/fpv_panel.gd       panelin yerleşimi ve shader ayarları
+shaders/fpv_scanline.gdshader  scanline ve gürültü efekti
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır
 ```
@@ -151,4 +284,17 @@ tools/godot.sh             Godot ikilisini bulur ve çalıştırır
 
 - İrtifa göstergesi `y = 0` zemin düzlemine göredir; bir binanın üzerindeyken
   binanın çatısına olan yüksekliği değil, zemine olan yüksekliği gösterir.
-- Ses, hasar modeli, FPV kamera ve menü yoktur; kapsam dışı bırakılmıştır.
+- Ses, hasar modeli ve menü yoktur; kapsam dışı bırakılmıştır.
+- Yakalanan kareler yalnızca bellekte durur. Diske yazma ve dışarı gönderme bu
+  fazın kapsamı dışındadır; altyapı hazır, taşıma katmanı yoktur.
+- Yakalama, motorun görüntüyü geri okuyabilmesini gerektirir. Headless
+  çalıştırmada `capture_now()` boş tampon döndürüp bir kez uyarır ve otomatik
+  kadans durur; bu bir hata değil, kasıtlı davranıştır. Yetenek varsayımla değil,
+  deneyerek belirlenir — bazı backend'lerde render cihazı `null` görünse de geri
+  okuma çalışır.
+- Panel, `reserved_left_px + panel_margin.x + panel_size.x + 2 × border_width`
+  genişliğine sığmadığında kendini gizler. Varsayılanlarda bu eşik **684 piksel**:
+  683 ve altında panel görünmez, 684 ve üstünde görünür. Amaç hız göstergesinin
+  üzerine binmemesi; `reserved_left_px` ile ayarlanabilir.
+- `FpvPanel.panel_size` ile `FpvCameraRig.fpv_resolution` farklıysa görüntü
+  ölçeklenir ve bir kez uyarı verilir; aynı tutmanız önerilir.

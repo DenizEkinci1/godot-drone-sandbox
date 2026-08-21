@@ -1,0 +1,38 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/fpv_panel.gd" id="1_panel"]
+[ext_resource type="Shader" path="res://shaders/fpv_scanline.gdshader" id="2_scanline"]
+
+[sub_resource type="ShaderMaterial" id="Mat_scanline"]
+shader = ExtResource("2_scanline")
+shader_parameter/scanline_strength = 0.14
+shader_parameter/scanline_density = 90.0
+shader_parameter/noise_strength = 0.05
+
+[node name="FpvPanel" type="Control"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -344.0
+offset_top = 16.0
+offset_right = -20.0
+offset_bottom = 200.0
+grow_horizontal = 0
+mouse_filter = 2
+script = ExtResource("1_panel")
+
+[node name="Border" type="ColorRect" parent="."]
+offset_right = 324.0
+offset_bottom = 184.0
+mouse_filter = 2
+color = Color(0.878431, 0.898039, 0.921569, 0.85)
+
+[node name="Feed" type="TextureRect" parent="Border"]
+material = SubResource("Mat_scanline")
+offset_left = 2.0
+offset_top = 2.0
+offset_right = 322.0
+offset_bottom = 182.0
+mouse_filter = 2
+expand_mode = 1
+stretch_mode = 5

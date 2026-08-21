@@ -17,7 +17,7 @@ const MOVEMENT_ACTIONS: Array[String] = [
 	"move_forward", "move_back", "move_left", "move_right",
 	"move_up", "move_down", "boost", "reset_drone",
 ]
-const EVIDENCE_PATH := "res://test-output/E2E1.json"
+const EVIDENCE_PATH := "res://test-output/E2E2.json"
 
 var _failures: Array[String] = []
 var _checks: int = 0
@@ -535,7 +535,7 @@ func _the_reset_key_returns_the_drone_to_the_helipad(drone: DroneScript) -> void
 
 
 func _finish() -> void:
-	_evidence["scenario_id"] = "E2E1"
+	_evidence["scenario_id"] = "E2E2"
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-FLIGHT"
 	_evidence["command"] = "bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd"
@@ -582,7 +582,7 @@ func _write_evidence() -> bool:
 		return false
 	var parsed: Variant = JSON.parse_string(written.get_as_text())
 	written.close()
-	if not (parsed is Dictionary) or (parsed as Dictionary).get("scenario_id") != "E2E1":
+	if not (parsed is Dictionary) or (parsed as Dictionary).get("scenario_id") != "E2E2":
 		printerr("FAIL: evidence did not round-trip from %s" % absolute)
 		return false
 	print("  evidence: %s (round-trip verified)" % EVIDENCE_PATH)
