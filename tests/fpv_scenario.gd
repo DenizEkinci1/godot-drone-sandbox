@@ -171,13 +171,19 @@ func _the_panel_behaves_across_window_sizes(
 	var hint := main.get_node("HUD/Hint") as Label
 	var offences: Array[String] = []
 	var hidden_at: Array[int] = []
+	var visible_at: Array[int] = []
+	# Widths with room for the panel beside the space reserved for the HUD.
+	var must_be_visible := [1920, 1280, 1024, 800]
 	for width in [1920, 1280, 1024, 800, 640, 500, 400]:
 		root.size = Vector2i(width, 720)
 		await process_frame
 		await process_frame
 		if not panel.visible:
 			hidden_at.append(width)
+			if must_be_visible.has(width):
+				offences.append("%d: panel hidden although there is room for it" % width)
 			continue
+		visible_at.append(width)
 		var rect: Rect2 = panel.call("get_panel_rect")
 		var screen := root.get_visible_rect()
 		if not screen.encloses(rect):
@@ -188,7 +194,8 @@ func _the_panel_behaves_across_window_sizes(
 			offences.append("%d: panel %s covers the control hint" % [width, rect])
 	_check("panel_stays_on_screen_and_clear_of_the_hud_at_every_width",
 		offences.is_empty(),
-		"widths hidden for lack of room: %s; offences: %s" % [str(hidden_at), str(offences)])
+		"visible at %s, hidden for lack of room at %s; offences: %s" % [
+			str(visible_at), str(hidden_at), str(offences)])
 
 	# An oversized panel must hide rather than hang off the edge.
 	root.size = configured
@@ -204,6 +211,7 @@ func _the_panel_behaves_across_window_sizes(
 	_check("the_panel_returns_when_it_fits_again", panel.visible,
 		"panel visible=%s back at %s" % [panel.visible, original_size])
 	_evidence["panel_hidden_at_widths"] = hidden_at
+	_evidence["panel_visible_at_widths"] = visible_at
 
 
 func _the_panel_drives_the_shader_from_its_exports(panel: Control) -> void:

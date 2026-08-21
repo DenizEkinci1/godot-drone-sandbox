@@ -27,6 +27,15 @@ const MEASURE_SECONDS := 4.0
 const LATE_FRAME_FACTOR := 1.5
 ## How many extra late frames per second the feed may introduce.
 const MAX_ADDED_LATE_FRAMES_PER_SECOND := 0.5
+## Frames of capturing to sample for retained memory, and the ceiling it must
+## stay under. Unreaped worker tasks grew this by ten megabytes over 900 frames.
+const MEMORY_SAMPLE_FRAMES := 600
+const MAX_MEMORY_GROWTH_BYTES := 2_000_000
+## The feed may add at most this fraction of one frame budget, measured as
+## render time rather than as a ratio of vsync-pinned means.
+const MAX_ADDED_FRAME_FRACTION := 0.10
+const RENDER_COST_ROUNDS := 3
+const RENDER_COST_DRAWS := 90
 const WARMUP_FRAMES := 45
 
 var _failures: Array[String] = []
@@ -79,6 +88,9 @@ func _run() -> void:
 	await _the_panel_shows_the_onboard_lens_not_the_main_view(rig, viewport, panel)
 	await _capture_produces_a_specification_valid_png(rig, viewport)
 	await _the_ring_buffer_evicts_the_oldest_frame(rig)
+	await _handed_out_frames_are_copies_of_real_frames(rig)
+	await _both_producers_keep_the_ring_in_capture_order(rig, viewport)
+	await _the_worker_path_does_not_retain_captured_images(rig)
 	await _the_feed_costs_less_than_the_agreed_budget(rig, viewport, panel)
 
 	_evidence["checks"] = _checks
@@ -162,6 +174,10 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	# camera stuck at the origin would also differ. The feed must track the
 	# drone, so the drone is moved and the feed required to change with it.
 	var drone := rig.get_parent().get_parent() as Node3D
+	# From a known pose: the flight above may have left the drone high over
+	# uniform ground, where a 14 m move barely changes what the lens sees.
+	drone.call("reset_to_spawn")
+	await _advance(4)
 	var before_move := viewport.get_texture().get_image()
 	var origin := drone.global_position
 	drone.global_position = origin + Vector3(0.0, 9.0, -14.0)
@@ -248,6 +264,11 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 
 	var captured: Array[PackedByteArray] = []
 	var drone := rig.get_parent().get_parent() as Node3D
+	# Start from a known pose over the helipad rather than wherever the previous
+	# check left the drone: pointed at empty sky, five captures can encode to
+	# byte-identical frames and the eviction order becomes unprovable.
+	drone.call("reset_to_spawn")
+	await _advance(4)
 	for i in range(5):
 		# Move the drone so consecutive frames really differ; identical bytes
 		# would make the eviction order unprovable.
@@ -262,7 +283,8 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 	for frame in captured:
 		distinct[frame.size()] = true
 	_check("captured_frames_are_distinguishable", distinct.size() > 1,
-		"%d distinct frame sizes across 5 captures" % distinct.size())
+		"%d distinct frame sizes across 5 captures; the eviction order is only "
+		% distinct.size() + "provable when consecutive frames differ")
 
 	var kept_the_newest := true
 	for offset in range(3):
@@ -286,6 +308,141 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 	rig.set("buffer_frame_count", original_bound)
 	rig.set("capture_enabled", capture_was_on)
 	rig.call("clear_buffer")
+
+
+## The headless gate can only check the copy contract on an empty ring, where
+## the getter early-returns. This checks it on a real encoded frame.
+func _handed_out_frames_are_copies_of_real_frames(rig: Node3D) -> void:
+	rig.call("clear_buffer")
+	await _advance(2)
+	var stored: PackedByteArray = rig.call("capture_now")
+	_check("a_real_frame_is_available_for_the_copy_check", not stored.is_empty(),
+		"capture returned %d bytes" % stored.size())
+	if stored.is_empty():
+		return
+	var handed: PackedByteArray = rig.call("get_latest_frame")
+	for i in range(4):
+		handed[i] = 0
+	var after: PackedByteArray = rig.call("get_buffered_frame", 0)
+	var decoded := Image.new()
+	var decode_error := decoded.load_png_from_buffer(after)
+	_check("writing_into_a_handed_out_frame_cannot_reach_the_ring",
+		after.slice(0, 8) == PackedByteArray(PNG_SIGNATURE) and decode_error == OK,
+		"ring frame still starts %s and decodes with %d" % [str(Array(after.slice(0, 4))), decode_error])
+	_evidence["copy_semantics_verified_on_a_real_frame"] = true
+	rig.call("clear_buffer")
+
+
+## The ring has two producers: the cadence, whose frame is encoded on a worker
+## and lands a frame later, and capture_now(), which lands immediately. A frame
+## read back earlier must still sit earlier in the ring.
+func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubViewport) -> void:
+	var capture_was_on: bool = rig.get("capture_enabled")
+	rig.set("capture_enabled", false)
+	rig.call("clear_buffer")
+	var drone := rig.get_parent().get_parent() as Node3D
+	drone.call("reset_to_spawn")
+	await _advance(4)
+	var origin := drone.global_position
+
+	# The race only exists while the cadence frame is still in the queue. The
+	# rig's own _process drains it every frame, so processing is suspended for
+	# the duration: with it running, the queued frame lands before the explicit
+	# capture no matter how the code orders them, and the test proves nothing.
+	await _advance(3)
+	rig.set_process(false)
+	var first_view := viewport.get_texture().get_image()
+	rig.call("_capture_in_background")
+
+	drone.global_position = origin + Vector3(0.0, 7.0, -11.0)
+	# The lens pose is synced in _process, which is suspended here, so it is
+	# driven explicitly; otherwise the two readbacks look identical and the
+	# ordering check has nothing to tell apart.
+	rig.call("_sync_camera_pose")
+	await _advance(4)
+	var second_view := viewport.get_texture().get_image()
+	rig.call("capture_now")
+	rig.set_process(true)
+	await _advance(4)
+	drone.global_position = origin
+	await _advance(3)
+
+	_check("both_producers_land_in_the_ring", rig.call("get_buffered_frame_count") == 2,
+		"ring holds %d frames after one cadence and one explicit capture" % rig.call("get_buffered_frame_count"))
+	if rig.call("get_buffered_frame_count") != 2:
+		rig.set("capture_enabled", capture_was_on)
+		return
+	var oldest := Image.new()
+	oldest.load_png_from_buffer(rig.call("get_buffered_frame", 0))
+	var newest := Image.new()
+	newest.load_png_from_buffer(rig.call("get_buffered_frame", 1))
+	var oldest_to_first := _mean_difference(oldest, first_view)
+	var oldest_to_second := _mean_difference(oldest, second_view)
+	_check("the_earlier_readback_sits_earlier_in_the_ring",
+		oldest_to_first < oldest_to_second,
+		"ring[0] is %.4f from the first view and %.4f from the second" % [
+			oldest_to_first, oldest_to_second])
+	_check("the_later_readback_sits_later_in_the_ring",
+		_mean_difference(newest, second_view) < _mean_difference(newest, first_view),
+		"ring[1] is %.4f from the second view and %.4f from the first" % [
+			_mean_difference(newest, second_view), _mean_difference(newest, first_view)])
+	_evidence["ring_order_oldest_to_first_view"] = oldest_to_first
+	_evidence["ring_order_oldest_to_second_view"] = oldest_to_second
+	rig.set("capture_enabled", capture_was_on)
+	rig.call("clear_buffer")
+
+
+## Each capture hands a full RGBA readback to a worker task. A task record is
+## only released when it is waited on, so failing to reap retains every frame's
+## raw pixels: measured at roughly ten megabytes per nine hundred frames before
+## the reap was added.
+func _the_worker_path_does_not_retain_captured_images(rig: Node3D) -> void:
+	rig.call("clear_buffer")
+	rig.set("capture_enabled", false)
+	await _advance(40)
+	var before := Performance.get_monitor(Performance.MEMORY_STATIC)
+	rig.set("capture_enabled", true)
+	await _advance(MEMORY_SAMPLE_FRAMES)
+	var after := Performance.get_monitor(Performance.MEMORY_STATIC)
+	var growth := after - before
+	var ring_bytes: int = rig.call("get_buffered_byte_count")
+	_check("capturing_does_not_retain_the_readback_images",
+		growth < MAX_MEMORY_GROWTH_BYTES,
+		"static memory grew %d bytes over %d capturing frames while the ring holds %d" % [
+			growth, MEMORY_SAMPLE_FRAMES, ring_bytes])
+	_evidence["memory_growth_while_capturing_bytes"] = growth
+	_evidence["memory_sample_frames"] = MEMORY_SAMPLE_FRAMES
+	rig.call("clear_buffer")
+
+
+## Render cost with and without the feed, taken through force_draw so the
+## display refresh never gates the measurement. Sampled in alternating blocks
+## and reduced to medians, because a single block drifts with GPU clocks.
+func _measure_render_cost(rig: Node3D, viewport: SubViewport, panel: Control) -> Dictionary:
+	var without_samples: Array[float] = []
+	var with_samples: Array[float] = []
+	for round_index in range(RENDER_COST_ROUNDS):
+		for enabled in [false, true]:
+			_set_feed_enabled(rig, viewport, panel, enabled)
+			await _advance(12)
+			for i in range(8):
+				RenderingServer.force_draw(false)
+			var started := Time.get_ticks_usec()
+			for i in range(RENDER_COST_DRAWS):
+				RenderingServer.force_draw(false)
+			var per_draw := float(Time.get_ticks_usec() - started) / 1000.0 / float(RENDER_COST_DRAWS)
+			if enabled:
+				with_samples.append(per_draw)
+			else:
+				without_samples.append(per_draw)
+	without_samples.sort()
+	with_samples.sort()
+	return {
+		"without_ms": without_samples[without_samples.size() / 2],
+		"with_ms": with_samples[with_samples.size() / 2],
+		"rounds": RENDER_COST_ROUNDS,
+		"draws_per_sample": RENDER_COST_DRAWS,
+	}
 
 
 ## Measures what the feed actually costs.
@@ -335,10 +492,17 @@ func _the_feed_costs_less_than_the_agreed_budget(
 		print("  note: the main loop is pinned at %.2f ms; the mean ratio cannot discriminate, "
 			% frame_budget_ms + "so late frames and capture cost carry the signal")
 
-	_check("frame_time_stays_within_the_budget", ratio <= MAX_FRAME_TIME_RATIO,
-		"%.4f ms without the feed, %.4f ms with it, ratio %.4f (budget %.2f%s)" % [
-			without["mean_ms"], with_feed["mean_ms"], ratio, MAX_FRAME_TIME_RATIO,
-			", loop pinned so this does not discriminate" if pinned else ""])
+	# The mean ratio is recorded, not asserted: under a pinned loop it compares
+	# two numbers that are both the monitor's. What is asserted is the frame
+	# time the feed actually adds, measured through force_draw, which renders
+	# without presenting and so is not gated by the display refresh.
+	var render_cost := await _measure_render_cost(rig, viewport, panel)
+	var added_ms: float = render_cost["with_ms"] - render_cost["without_ms"]
+	_check("the_feed_adds_less_than_a_tenth_of_the_frame_budget",
+		added_ms <= frame_budget_ms * MAX_ADDED_FRAME_FRACTION,
+		"the feed adds %.4f ms of render time (%.4f ms without, %.4f ms with) against a %.4f ms allowance" % [
+			added_ms, render_cost["without_ms"], render_cost["with_ms"],
+			frame_budget_ms * MAX_ADDED_FRAME_FRACTION])
 	_check("the_enabled_configuration_sustains_the_target_rate", fps >= MIN_SUSTAINED_FPS,
 		"%.1f fps with the feed enabled (floor %.0f)" % [fps, MIN_SUSTAINED_FPS])
 
@@ -379,6 +543,18 @@ func _the_feed_costs_less_than_the_agreed_budget(
 	_evidence["frame_time_without_feed_ms"] = without
 	_evidence["frame_time_with_feed_ms"] = with_feed
 	_evidence["frame_time_ratio"] = ratio
+	_evidence["frame_time_ratio_note"] = (
+		"Recorded, not asserted. Under a vsync-pinned loop both means are the display refresh "
+		+ "interval, so their ratio cannot discriminate however expensive the feed becomes."
+	)
+	_evidence["render_cost_ms"] = render_cost
+	_evidence["render_cost_added_ms"] = added_ms
+	_evidence["render_cost_ratio"] = render_cost["with_ms"] / maxf(render_cost["without_ms"], 0.0001)
+	_evidence["render_cost_note"] = (
+		"Measured through RenderingServer.force_draw, which renders without presenting and is "
+		+ "therefore not gated by the display refresh. The ratio is high because a second camera "
+		+ "renders the world again; the assertion is on the milliseconds that adds to a frame."
+	)
 	_evidence["fps_with_feed"] = fps
 	_evidence["capture_cost_note"] = (
 		"Wall time around one capture, which includes blocking on the frame's own GPU work, "
@@ -406,8 +582,13 @@ func _measure_capture_cost(rig: Node3D, background: bool) -> Dictionary:
 		await process_frame
 		var started := Time.get_ticks_usec()
 		var produced := true
+		var before_skips: int = rig.call("get_skipped_capture_count")
 		if background:
+			var before_count: int = rig.call("get_capture_count")
 			rig.call("_capture_in_background")
+			# A tick that skipped because the previous encode was still running
+			# is not a capture and must not be averaged in as one.
+			produced = rig.call("get_skipped_capture_count") == before_skips
 		else:
 			produced = not (rig.call("capture_now") as PackedByteArray).is_empty()
 		var elapsed := float(Time.get_ticks_usec() - started) / 1000.0

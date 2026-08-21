@@ -279,6 +279,24 @@ func _the_cadence_gate_fires_only_after_the_interval(rig: RigScript) -> void:
 		"crossing the interval produced %d attempt(s)" % (
 			probe.get_skipped_capture_count() - before_long))
 
+	# A frame hitch must drop the captures it missed, not fire a burst that
+	# exceeds the declared rate. Measured on a second fresh rig, because the one
+	# above has now latched off after its failed probe.
+	var burst_scene := (load("res://scenes/drone.tscn") as PackedScene).instantiate()
+	root.add_child(burst_scene)
+	await process_frame
+	var burst_rig := burst_scene.get_node("VisualPivot/FpvRig") as RigScript
+	burst_rig.set_process(false)
+	burst_rig.capture_enabled = true
+	var before_burst := burst_rig.get_skipped_capture_count()
+	burst_rig._process(interval * 10.0)
+	_check("a_long_hitch_drops_captures_instead_of_bursting",
+		burst_rig.get_skipped_capture_count() == before_burst + 1,
+		"a %.2f s frame produced %d attempt(s)" % [
+			interval * 10.0, burst_rig.get_skipped_capture_count() - before_burst])
+	burst_scene.queue_free()
+	await process_frame
+
 	# That attempt failed, so the cadence must now be latched off rather than
 	# retrying several times a second for the rest of the run.
 	var before_latched := probe.get_skipped_capture_count()

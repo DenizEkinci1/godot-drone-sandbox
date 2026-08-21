@@ -173,14 +173,20 @@ oranı" iki monitör sayısını böler ve feed ne kadar pahalı olursa olsun ~1
 okur. Godot'un görünüm başına GPU zamanlayıcısı da bu backend'de 0.0 ms
 raporluyor.
 
-Ölçülen ve iddia edilen şey bu yüzden **geç kare sayısı**: oyuncunun gerçekten
-gördüğü şey budur ve vsync altında da anlamlıdır.
+Ölçülen ve iddia edilen üç şey şunlar:
 
-| Ölçüm | Feed kapalı | Feed açık |
+| Ölçüt | Hedef | Ölçülen |
 | --- | --- | --- |
-| Kare hızı | 60.0 FPS | 60.0 FPS |
-| Geç kare (>25 ms) | 0.00 /s | 0.00 /s |
-| En kötü kare | ~17.7 ms | ~18.4 ms |
+| Kare hızı | ≥ 55 FPS | 60 FPS (sabitken) / 145 FPS (serbestken) |
+| Feed'in eklediği geç kare | ≤ 0.5 /s | **0.00 /s** |
+| Feed'in eklediği render süresi | ≤ 1.67 ms (bütçenin %10'u) | **0.32–0.36 ms** |
+
+Eklenen süre `RenderingServer.force_draw` ile ölçülür: bu, kareyi ekrana
+sunmadan render ettiği için ekran yenilemesi ölçümü kilitlemez.
+
+Ham render oranı bilgi olarak kaydedilir, iddia edilmez: ikinci bir kamera
+dünyayı yeniden çizdiği için render işi yaklaşık ikiye katlanır (0.43 → 0.79 ms),
+ancak render karenin küçük bir parçası olduğundan kare bütçesi bunu soğurur.
 
 Bu, otomatik yakalamanın PNG encode'unu bir worker thread'e taşıdıktan sonraki
 sonuç. Encode ana iş parçacığındayken ölçüm **saniyede 3.75 geç kare** ve 28 ms
@@ -191,8 +197,8 @@ okuma ve encode onun iş parçacığında yapılır (~16 ms). Her karede çağı
 
 ## Doğrulama
 
-Dördü de gerçek Godot motorunu çalıştırır; ilk üçü headless, sonuncusu gerçek
-bir pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
+Yedisi de gerçek Godot motorunu çalıştırır; beşi headless, ikisi gerçek bir
+pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
 
 Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, dokuz eylemin
 her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir, tabloda
@@ -276,7 +282,9 @@ tools/godot.sh             Godot ikilisini bulur ve çalıştırır
   kadans durur; bu bir hata değil, kasıtlı davranıştır. Yetenek varsayımla değil,
   deneyerek belirlenir — bazı backend'lerde render cihazı `null` görünse de geri
   okuma çalışır.
-- Pencere 640 pikselden dar olduğunda panel kendini gizler: o genişlikte hız
-  göstergesinin üzerine binmeden sığamaz. `reserved_left_px` ile ayarlanabilir.
+- Panel, `reserved_left_px + panel_margin.x + panel_size.x + 2 × border_width`
+  genişliğine sığmadığında kendini gizler. Varsayılanlarda bu eşik **684 piksel**:
+  683 ve altında panel görünmez, 684 ve üstünde görünür. Amaç hız göstergesinin
+  üzerine binmemesi; `reserved_left_px` ile ayarlanabilir.
 - `FpvPanel.panel_size` ile `FpvCameraRig.fpv_resolution` farklıysa görüntü
   ölçeklenir ve bir kez uyarı verilir; aynı tutmanız önerilir.

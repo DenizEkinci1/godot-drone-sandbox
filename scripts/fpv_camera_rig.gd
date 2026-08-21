@@ -131,6 +131,10 @@ func get_capture_interval() -> float:
 ## which is the case whenever there is no rendering device. An empty result is
 ## never stored, so the buffer only ever holds real frames.
 func capture_now() -> PackedByteArray:
+	# A cadence frame read back on an earlier frame may still be encoding. It is
+	# older than this one, so it has to land first or the ring stops being in
+	# capture order.
+	_flush_pending_encode()
 	var image := _grab_feed_image()
 	if image == null or image.is_empty():
 		_skipped_capture_count += 1
@@ -166,6 +170,15 @@ func _capture_in_background() -> void:
 	_encode_task_id = WorkerThreadPool.add_task(_encode_on_worker.bind(image))
 
 
+## Waits out any encode still in flight and folds its result into the ring, so
+## the caller can append after it without reordering the buffer.
+func _flush_pending_encode() -> void:
+	if _encode_task_id != -1:
+		WorkerThreadPool.wait_for_task_completion(_encode_task_id)
+		_encode_task_id = -1
+	_drain_encoded_frames()
+
+
 func _encode_on_worker(image: Image) -> void:
 	var buffer := image.save_png_to_buffer()
 	_encode_mutex.lock()
@@ -174,6 +187,13 @@ func _encode_on_worker(image: Image) -> void:
 
 
 func _drain_encoded_frames() -> void:
+	# Reap the finished task first. WorkerThreadPool holds the task record - and
+	# with it the Callable and the Image bound into it - until the task is
+	# waited on, so skipping this retains every captured frame's raw pixels for
+	# the life of the run.
+	if _encode_task_id != -1 and WorkerThreadPool.is_task_completed(_encode_task_id):
+		WorkerThreadPool.wait_for_task_completion(_encode_task_id)
+		_encode_task_id = -1
 	_encode_mutex.lock()
 	var pending := _encoded_queue.duplicate()
 	_encoded_queue.clear()
@@ -265,9 +285,9 @@ func feed_is_capturable() -> bool:
 
 
 func _exit_tree() -> void:
-	if _encode_task_id != -1 and not WorkerThreadPool.is_task_completed(_encode_task_id):
-		WorkerThreadPool.wait_for_task_completion(_encode_task_id)
-	_encode_task_id = -1
+	# Leaving the tree with a task in flight would strand its record and the
+	# image bound into it.
+	_flush_pending_encode()
 
 
 func _apply_viewport_settings() -> void:
