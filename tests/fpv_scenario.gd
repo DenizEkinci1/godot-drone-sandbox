@@ -10,7 +10,7 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd
 
-const EVIDENCE_PATH := "res://test-output/E2E1-fpv.json"
+const EVIDENCE_PATH := "res://test-output/E2E1.json"
 const SHADER_UNIFORMS: Array[String] = [
 	"scanline_strength", "scanline_density", "noise_strength",
 ]

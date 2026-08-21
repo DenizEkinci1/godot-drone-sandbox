@@ -14,8 +14,8 @@ extends SceneTree
 
 const DroneScript := preload("res://scripts/drone_controller.gd")
 const EVIDENCE_DIR := "res://test-output"
-const CHASE_IMAGE := "E2E2-chase.png"
-const HELIPAD_IMAGE := "E2E2-helipad.png"
+const CHASE_IMAGE := "E2E4-chase.png"
+const HELIPAD_IMAGE := "E2E4-helipad.png"
 
 ## Points on the helipad, with the colour each one must show. The radii follow
 ## the disc stack in scenes/helipad.tscn: H marking, red centre (< 4.8), white
@@ -163,7 +163,7 @@ func _classify(colour: Color) -> String:
 
 
 func _finish() -> void:
-	_evidence["scenario_id"] = "E2E2"
+	_evidence["scenario_id"] = "E2E4"
 	_evidence["kind"] = "real-runtime"
 	_evidence["baseline_id"] = "BASELINE-RENDER"
 	_evidence["command"] = "bash tools/godot.sh --path . --script res://tests/render_probe.gd"
@@ -177,7 +177,7 @@ func _finish() -> void:
 	_evidence["failures"] = _failures
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
 	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
-	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join("E2E2.json")
+	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join("E2E4.json")
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	var file := FileAccess.open(absolute, FileAccess.WRITE)
 	if file == null:
