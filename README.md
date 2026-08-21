@@ -70,6 +70,30 @@ uygulanır ve kamera doğru yere geçer.
 | `camera_height` | 1.1 | Kamera kolunun drone üzerindeki yüksekliği (m) |
 | `propeller_spin_speed` | 28.0 | Pervane dönüş hızı (rad/s) |
 
+### FPV rig (`Drone/VisualPivot/FpvRig`)
+
+| Parametre | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `fpv_resolution` | 320 × 180 | Feed ve yakalanan PNG çözünürlüğü |
+| `fpv_fov` | 95° | Onboard lensin görüş açısı |
+| `fpv_pitch_degrees` | −12° | Lensin aşağı bakış açısı |
+| `capture_enabled` | açık | Kapalıyken feed görünür kalır, yalnızca yakalama durur |
+| `captures_per_second` | 4.0 | Otomatik yakalama hızı; 2–5 aralığına kırpılır |
+| `buffer_frame_count` | 8 | Halkada tutulan kare sayısı; en az 1 |
+
+### FPV paneli (`HUD/FpvPanel`)
+
+| Parametre | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `panel_size` | 320 × 180 | Kenarlık hariç feed alanı |
+| `panel_margin` | 20 × 16 | Sağ üst köşeden uzaklık |
+| `border_width` | 2.0 | Çerçeve kalınlığı |
+| `border_color` | açık gri | Çerçeve rengi |
+| `effect_enabled` | açık | Scanline ve gürültüyü açar/kapatır |
+| `scanline_strength` | 0.14 | Çizgilerin koyultma miktarı |
+| `scanline_density` | 90 | Panel yüksekliğine düşen çizgi sayısı |
+| `noise_strength` | 0.05 | Gürültünün genliği |
+
 ## Uçuş modeli
 
 - **Yerçekimi yok.** Dikey hız yalnızca `Q`/`E` ile değişir ve bırakıldığında
@@ -98,6 +122,46 @@ yoktur, her kurulumda birebir aynı görünür.
 
 Zemin 4000 × 4000 m çizilir ve çarpışma düzlemi sonsuzdur; sis görüş mesafesi
 bunun çok altında kaldığı için pratikte kenara ulaşamazsınız.
+
+## FPV paneli ve kare yakalama
+
+Drone'un burnunda, ana oyun kamerasından bağımsız ikinci bir `Camera3D` var. Bu
+kamera kendi `SubViewport`'una çizer; ana dünyayı paylaşır, yani chase kameranın
+gördüğü sahneyi görür ama ekrana değil kendi dokusuna render eder. Sağ üstteki
+panel bu dokuyu gösterir.
+
+Kamera `VisualPivot`'a bağlıdır: drone öne yattığında görüntü de yatar, yana
+kaydığında yan yatar. Gimbal stabilizasyonu yoktur, FPV karakteri kasıtlıdır.
+
+Panelde hafif bir scanline ve gürültü shader'ı çalışır. Kapatmak veya şiddetini
+değiştirmek için Inspector'daki `FpvPanel` export'larını kullanın; kapatıldığında
+shader bağlı kalır, yalnızca uniform'ları sıfırlanır.
+
+### Kare yakalama
+
+Rig, saniyede 4 kez (2–5 arası ayarlanabilir) mevcut kareyi PNG'ye encode edip
+bellekte tutar. Bu fazda hiçbir şey diske yazılmaz ve hiçbir yere gönderilmez;
+yalnızca altyapı hazırdır.
+
+| Metot | Ne yapar |
+| --- | --- |
+| `capture_now() -> PackedByteArray` | Anlık kareyi encode eder, halkaya ekler ve baytları döndürür. Render cihazı yoksa boş dizi döner ve uyarır. |
+| `get_latest_frame() -> PackedByteArray` | En son yakalanan kare; hiç yakalanmadıysa boş. |
+| `get_buffered_frame(index) -> PackedByteArray` | Halkadaki kare, en eskisi 0. Aralık dışı indeks boş döner. |
+| `get_buffered_frame_count() -> int` | Halkadaki kare sayısı. |
+| `get_buffered_byte_count() -> int` | Halkanın tuttuğu toplam bayt. |
+| `clear_buffer()` | Halkayı boşaltır. |
+
+Halka `buffer_frame_count` kareyi aşmaz; yeni kare geldiğinde **en eski** düşer.
+Bir kare gecikmesi yaşanırsa kaçırılan yakalamalar telafi edilmez — sayaç
+sıfırlanır, böylece ilan edilen hızın üzerine çıkan bir seri oluşmaz.
+
+Üretilen tampon W3C PNG spesifikasyonuna göre doğrulanır: sekiz baytlık imza,
+ilk chunk `IHDR`, son chunk `IEND`, ve geri decode edildiğinde feed
+çözünürlüğünde bir görüntü.
+
+**Ölçülen maliyet:** vsync kapalıyken, 1280×720 pencerede, feed kapalı 8.34 ms /
+açık 8.69 ms — **oran 1.042**, yani %4.2 artış (bütçe %10) ve 115 FPS.
 
 ## Doğrulama
 
@@ -133,6 +197,29 @@ Gerçek render: takip karesi ve tepeden helipad karesi kaydedilir, halkaların v
 bash tools/godot.sh --path . --script res://tests/render_probe.gd
 ```
 
+FPV rig'in sınırları: montaj noktası, feed'in canlı ve paylaşılan olması, hız
+kırpması, halka tabanı, cihazsız ortamda boş tampon ve kadans kapısı:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/fpv_unit_test.gd
+```
+
+Kurulu sahnede FPV bağlantısı: rig'in pivota bağlı olması, panelin HUD'da ve
+mevcut göstergelerin dışında durması, chase kameranın ekranın sahibi kalması,
+shader'ın gerçekten derlenmesi ve cihazsız ortamda yakalamanın kapanması:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd
+```
+
+Gerçek pencerede FPV: panelin ana görüntüyü değil onboard lensi gösterdiği,
+feed'in drone'u takip ettiği, tamponun spec'e uygun PNG olduğu, halkanın en
+eskiyi düşürdüğü ve kare süresi bütçesinin tutturulduğu ölçülür:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd
+```
+
 ## Proje yapısı
 
 ```
@@ -140,9 +227,13 @@ project.godot              proje ayarları ve InputMap eylemleri
 scenes/main.tscn           test dünyası, drone örneği ve HUD
 scenes/drone.tscn          gövde, kollar, pervaneler, çarpışma, kamera kolu
 scenes/helipad.tscn        kırmızı-beyaz halkalar ve H işareti
+scenes/fpv_panel.tscn      ekrandaki FPV yayın paneli
 scripts/drone_controller.gd  uçuş, bakış ve yatma otoritesi
 scripts/drone_hud.gd       hız ve irtifa göstergesi
 scripts/session_controller.gd  yalnızca imleç politikası
+scripts/fpv_camera_rig.gd  onboard kamera, feed ve PNG yakalama tamponu
+scripts/fpv_panel.gd       panelin yerleşimi ve shader ayarları
+shaders/fpv_scanline.gdshader  scanline ve gürültü efekti
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır
 ```
@@ -151,4 +242,8 @@ tools/godot.sh             Godot ikilisini bulur ve çalıştırır
 
 - İrtifa göstergesi `y = 0` zemin düzlemine göredir; bir binanın üzerindeyken
   binanın çatısına olan yüksekliği değil, zemine olan yüksekliği gösterir.
-- Ses, hasar modeli, FPV kamera ve menü yoktur; kapsam dışı bırakılmıştır.
+- Ses, hasar modeli ve menü yoktur; kapsam dışı bırakılmıştır.
+- Yakalanan kareler yalnızca bellekte durur. Diske yazma ve dışarı gönderme bu
+  fazın kapsamı dışındadır; altyapı hazır, taşıma katmanı yoktur.
+- Yakalama bir render cihazı gerektirir. Headless çalıştırmada `capture_now()`
+  boş tampon döndürüp uyarır; bu bir hata değil, kasıtlı davranıştır.
