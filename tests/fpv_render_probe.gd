@@ -30,12 +30,16 @@ const MAX_ADDED_LATE_FRAMES_PER_SECOND := 0.5
 ## Frames of capturing to sample for retained memory, and the ceiling it must
 ## stay under. Unreaped worker tasks grew this by ten megabytes over 900 frames.
 const MEMORY_SAMPLE_FRAMES := 600
-## Growth beyond what the ring legitimately holds. A single retained 320x180
-## readback is about 180 KB, so this catches even a partial failure to reap.
-const MAX_UNACCOUNTED_GROWTH_BYTES := 400_000
+## Growth beyond what the ring legitimately holds must be bounded by something
+## that scales the way the noise does. Two terms: one readback's worth of slack,
+## because that is the unit a leak retains and heap churn tracks it, and a small
+## per-buffered-frame allowance for array overhead and capacity slack. A flat
+## constant failed on clean code at the documented maximum of 64 frames.
+const UNACCOUNTED_READBACK_MULTIPLE := 2.0
+const UNACCOUNTED_BYTES_PER_BUFFERED_FRAME := 8_192
 ## The ordering check drives a larger frame so the encode outlives the gap.
-const ORDERING_FEED_SIDE := 1280
-const ORDERING_GAP_FRAMES := 2
+const ORDERING_FEED_SIDE := 1920
+const ORDERING_GAP_FRAMES := 1
 ## The feed may add at most this fraction of one frame budget, measured as
 ## render time rather than as a ratio of vsync-pinned means.
 const MAX_ADDED_FRAME_FRACTION := 0.10
@@ -133,6 +137,17 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	var feed := viewport.get_texture().get_image()
 
 	var feed_rect := _feed_rect(panel)
+	# Every comparison below is pixel-for-pixel, which only means anything while
+	# the panel draws the feed at its own size. A deliberately mismatched
+	# configuration is supported and warned about by the rig, so say so once
+	# rather than failing eight comparisons with a size sentinel.
+	if feed_rect.size != viewport.size:
+		_check("panel_and_feed_are_the_same_size_for_pixel_comparison", false,
+			("panel draws %s from a %s feed, so the image is scaled and the pixel "
+			+ "comparisons in this block cannot run; set FpvPanel.panel_size and "
+			+ "FpvCameraRig.fpv_resolution to the same value") % [feed_rect.size, viewport.size])
+		panel.set("effect_enabled", effect_was_on)
+		return
 	var panel_region := _crop(screen_with_panel, feed_rect)
 	var main_region := _crop(screen_without_panel, feed_rect)
 
@@ -372,6 +387,11 @@ func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubVi
 	rig.call("_sync_camera_pose")
 	await _advance(ORDERING_GAP_FRAMES)
 	var second_view := viewport.get_texture().get_image()
+	# The check only means something while the cadence encode is unfinished. If
+	# it has already landed this would silently degrade into proving nothing.
+	_check("the_ordering_check_runs_while_an_encode_is_in_flight",
+		rig.call("is_encode_in_flight"),
+		"the cadence encode was still running when the explicit capture arrived")
 	rig.call("capture_now")
 	rig.set_process(true)
 	await _advance(4)
@@ -423,11 +443,19 @@ func _the_worker_path_does_not_retain_captured_images(rig: Node3D) -> void:
 	# is everything else: a retained readback is roughly 0.76x a raw RGBA frame,
 	# far larger than the encoded PNG the ring keeps.
 	var unaccounted := growth - ring_bytes
+	var feed_size: Vector2i = rig.get("fpv_resolution")
+	var readback_bytes := feed_size.x * feed_size.y * 4
+	var allowance := int(
+		float(readback_bytes) * UNACCOUNTED_READBACK_MULTIPLE
+		+ float(rig.get("buffer_frame_count")) * float(UNACCOUNTED_BYTES_PER_BUFFERED_FRAME)
+	)
 	_check("capturing_does_not_retain_the_readback_images",
-		unaccounted < MAX_UNACCOUNTED_GROWTH_BYTES,
-		"static memory grew %d bytes over %d capturing frames, of which the ring legitimately holds %d, leaving %d unaccounted against a %d allowance" % [
-			growth, MEMORY_SAMPLE_FRAMES, ring_bytes, unaccounted, MAX_UNACCOUNTED_GROWTH_BYTES])
+		unaccounted < allowance,
+		"static memory grew %d bytes over %d capturing frames, of which the ring legitimately holds %d, leaving %d unaccounted against a %d allowance for a %s feed and a %d frame ring" % [
+			growth, MEMORY_SAMPLE_FRAMES, ring_bytes, unaccounted, allowance,
+			feed_size, rig.get("buffer_frame_count")])
 	_evidence["memory_unaccounted_bytes"] = unaccounted
+	_evidence["memory_allowance_bytes"] = allowance
 	_evidence["memory_growth_while_capturing_bytes"] = growth
 	_evidence["memory_sample_frames"] = MEMORY_SAMPLE_FRAMES
 	rig.call("clear_buffer")

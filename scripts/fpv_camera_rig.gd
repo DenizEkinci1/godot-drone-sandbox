@@ -216,7 +216,7 @@ func _warn_once_about_missing_feed() -> void:
 	push_warning(
 		"FpvCameraRig: the FPV viewport produced no image, so the capture was skipped "
 		+ "and the automatic cadence is paused. This is expected without a rendering "
-		+ "device. Reported once per run."
+		+ "device. Reported once per rig."
 	)
 
 
@@ -271,6 +271,13 @@ func get_feed_texture() -> Texture2D:
 	if _viewport == null:
 		return null
 	return _viewport.get_texture()
+
+
+## True while a cadence frame is still being encoded on a worker. Exposed so a
+## caller - or a test that depends on the race existing - can tell rather than
+## assume.
+func is_encode_in_flight() -> bool:
+	return _encode_task_id != -1 and not WorkerThreadPool.is_task_completed(_encode_task_id)
 
 
 ## What the last capture attempt learned about this engine's ability to hand
