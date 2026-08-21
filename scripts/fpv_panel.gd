@@ -24,6 +24,14 @@ extends Control
 		_apply_layout()
 
 ## Thickness of the frame drawn around the feed, in pixels.
+## Width kept clear on the left for the rest of the HUD. When the window is too
+## narrow to host the panel without crossing into it, the panel hides itself
+## rather than covering the speed readout.
+@export_range(0, 2000, 1) var reserved_left_px: int = 340:
+	set(value):
+		reserved_left_px = value
+		_apply_layout()
+
 @export_range(0.0, 16.0, 0.5) var border_width: float = 2.0:
 	set(value):
 		border_width = value
@@ -61,23 +69,49 @@ extends Control
 @onready var _feed: TextureRect = $Border/Feed
 
 var _rig: Node = null
+var _warned_about_missing_rig: bool = false
+var _warned_about_size_mismatch: bool = false
 
 
 func _ready() -> void:
-	_rig = get_tree().get_first_node_in_group("fpv_rig")
-	if _rig == null:
-		push_warning("FpvPanel found no node in the \"fpv_rig\" group; the panel stays blank.")
+	_resolve_rig()
+	get_viewport().size_changed.connect(_apply_layout)
 	_apply_layout()
 	_apply_effect()
 	_attach_feed()
 
 
 func _process(_delta: float) -> void:
-	# The rig builds its viewport texture when it enters the tree, which may be
-	# after this panel is ready. Keep asking until there is something to draw,
-	# then stop: a blank panel with no retry would look like a broken feed.
-	if _feed != null and _feed.texture == null:
-		_attach_feed()
+	# The rig builds its viewport texture when it enters the tree, and may enter
+	# after this panel is ready, so the group is re-queried rather than latched
+	# at _ready. Polling stops as soon as there is something to draw.
+	if _feed == null or _feed.texture != null:
+		set_process(false)
+		return
+	if _rig == null:
+		_resolve_rig()
+	_attach_feed()
+	if _feed.texture != null:
+		set_process(false)
+
+
+func _resolve_rig() -> void:
+	_rig = get_tree().get_first_node_in_group("fpv_rig")
+	if _rig == null:
+		if not _warned_about_missing_rig:
+			_warned_about_missing_rig = true
+			push_warning("FpvPanel found no node in the \"fpv_rig\" group yet; the panel stays blank until one appears.")
+		return
+	# Two independent exports describe one picture. They are allowed to differ,
+	# but silently scaling the feed is the kind of thing nobody notices.
+	var feed_size: Vector2i = _rig.get("fpv_resolution")
+	if feed_size != panel_size and not _warned_about_size_mismatch:
+		_warned_about_size_mismatch = true
+		push_warning(
+			"FpvPanel draws a %s panel from a %s feed; the image is scaled. "
+			% [panel_size, feed_size]
+			+ "Set FpvPanel.panel_size and FpvCameraRig.fpv_resolution to the same value to avoid it."
+		)
 
 
 ## The texture currently drawn, or null when the feed has not been attached.
@@ -117,6 +151,14 @@ func _apply_layout() -> void:
 	anchor_right = 1.0
 	anchor_top = 0.0
 	anchor_bottom = 0.0
+	# Never let the panel leave the screen, and never let it cross into the
+	# space reserved for the rest of the HUD.
+	var screen := get_viewport_rect().size
+	var available := screen.x - float(reserved_left_px) - float(panel_margin.x)
+	var fits := outer.x <= available and outer.y + float(panel_margin.y) <= screen.y
+	visible = fits
+	if not fits:
+		return
 	offset_left = -(outer.x + float(panel_margin.x))
 	offset_right = -float(panel_margin.x)
 	offset_top = float(panel_margin.y)

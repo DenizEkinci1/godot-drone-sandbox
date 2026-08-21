@@ -25,7 +25,13 @@ extends Node3D
 ## PNG, since the capture reads this viewport directly.
 @export var fpv_resolution: Vector2i = Vector2i(320, 180):
 	set(value):
-		fpv_resolution = Vector2i(maxi(1, value.x), maxi(1, value.y))
+		fpv_resolution = Vector2i(
+			clampi(value.x, MIN_FEED_SIDE, MAX_FEED_SIDE),
+			clampi(value.y, MIN_FEED_SIDE, MAX_FEED_SIDE),
+		)
+		# The viewport needs a drawn frame at the new size before its texture
+		# means anything; capturing before then yields a blank image.
+		_frames_until_feed_is_drawn = FRAMES_AFTER_RESIZE
 		_apply_viewport_settings()
 
 ## Field of view of the onboard camera in degrees. Wider than the chase camera
@@ -50,11 +56,22 @@ extends Node3D
 ## How many encoded frames the ring holds. The oldest frame is dropped first.
 @export_range(1, 64, 1) var buffer_frame_count: int = 8:
 	set(value):
-		buffer_frame_count = maxi(1, value)
+		buffer_frame_count = clampi(value, MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES)
 		_trim_buffer()
 
 const MIN_CAPTURES_PER_SECOND: float = 2.0
 const MAX_CAPTURES_PER_SECOND: float = 5.0
+const MIN_BUFFER_FRAMES: int = 1
+const MAX_BUFFER_FRAMES: int = 64
+const MIN_FEED_SIDE: int = 16
+const MAX_FEED_SIDE: int = 1920
+## Frames to let the viewport redraw after a resize before its texture is read.
+const FRAMES_AFTER_RESIZE: int = 2
+
+## Whether this engine can actually hand back a feed image. Probed by trying,
+## because no engine flag answers it: the rendering device is null on the
+## Compatibility backend even though readback works there.
+enum FeedCapability { UNKNOWN, AVAILABLE, UNAVAILABLE }
 
 @onready var _viewport: SubViewport = $FpvViewport
 @onready var _camera: Camera3D = $FpvViewport/FpvCamera
@@ -63,6 +80,12 @@ var _frames: Array[PackedByteArray] = []
 var _seconds_since_capture: float = 0.0
 var _capture_count: int = 0
 var _skipped_capture_count: int = 0
+var _capability: FeedCapability = FeedCapability.UNKNOWN
+var _encode_mutex: Mutex = Mutex.new()
+var _encoded_queue: Array[PackedByteArray] = []
+var _encode_task_id: int = -1
+var _warned_about_missing_feed: bool = false
+var _frames_until_feed_is_drawn: int = FRAMES_AFTER_RESIZE
 
 
 func _ready() -> void:
@@ -73,7 +96,15 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_sync_camera_pose()
+	_drain_encoded_frames()
+	if _frames_until_feed_is_drawn > 0:
+		_frames_until_feed_is_drawn -= 1
 	if not capture_enabled:
+		return
+	# Once a probe has shown this engine cannot hand back an image, the cadence
+	# stops rather than failing several times a second for the rest of the run.
+	# An explicit capture_now() still retries and clears the latch on success.
+	if _capability == FeedCapability.UNAVAILABLE:
 		return
 	_seconds_since_capture += delta
 	if _seconds_since_capture < get_capture_interval():
@@ -81,7 +112,7 @@ func _process(delta: float) -> void:
 	# Reset rather than subtract: after a long frame hitch this drops the missed
 	# captures instead of firing a burst that would exceed the declared rate.
 	_seconds_since_capture = 0.0
-	capture_now()
+	_capture_in_background()
 
 
 ## Effective capture rate after clamping, in frames per second.
@@ -103,10 +134,7 @@ func capture_now() -> PackedByteArray:
 	var image := _grab_feed_image()
 	if image == null or image.is_empty():
 		_skipped_capture_count += 1
-		push_warning(
-			"FpvCameraRig: the FPV viewport produced no image, so the capture was skipped. "
-			+ "This is expected without a rendering device."
-		)
+		_warn_once_about_missing_feed()
 		return PackedByteArray()
 	var buffer := image.save_png_to_buffer()
 	if buffer.is_empty():
@@ -119,12 +147,66 @@ func capture_now() -> PackedByteArray:
 	return buffer
 
 
+## Automatic-cadence capture. The readback has to happen on the main thread, but
+## the PNG encode does not, and encoding a 320x180 frame costs several
+## milliseconds - enough to push a 60 Hz frame over its budget. So the cadence
+## hands the image to a worker and collects the bytes on a later frame, while
+## capture_now() stays synchronous because its caller asked for bytes now.
+func _capture_in_background() -> void:
+	if _encode_task_id != -1 and not WorkerThreadPool.is_task_completed(_encode_task_id):
+		# The previous encode is still running; skip this tick rather than
+		# queueing work faster than it drains.
+		_skipped_capture_count += 1
+		return
+	var image := _grab_feed_image()
+	if image == null or image.is_empty():
+		_skipped_capture_count += 1
+		_warn_once_about_missing_feed()
+		return
+	_encode_task_id = WorkerThreadPool.add_task(_encode_on_worker.bind(image))
+
+
+func _encode_on_worker(image: Image) -> void:
+	var buffer := image.save_png_to_buffer()
+	_encode_mutex.lock()
+	_encoded_queue.append(buffer)
+	_encode_mutex.unlock()
+
+
+func _drain_encoded_frames() -> void:
+	_encode_mutex.lock()
+	var pending := _encoded_queue.duplicate()
+	_encoded_queue.clear()
+	_encode_mutex.unlock()
+	if pending.is_empty():
+		return
+	for buffer in pending:
+		if buffer.is_empty():
+			_skipped_capture_count += 1
+			continue
+		_frames.append(buffer)
+		_capture_count += 1
+	_trim_buffer()
+
+
+func _warn_once_about_missing_feed() -> void:
+	if _warned_about_missing_feed:
+		return
+	_warned_about_missing_feed = true
+	push_warning(
+		"FpvCameraRig: the FPV viewport produced no image, so the capture was skipped "
+		+ "and the automatic cadence is paused. This is expected without a rendering "
+		+ "device. Reported once per run."
+	)
+
+
 ## The most recently captured frame, or an empty buffer when nothing has been
-## captured yet.
+## captured yet. The caller receives a copy: writing into it cannot corrupt the
+## stored frame.
 func get_latest_frame() -> PackedByteArray:
 	if _frames.is_empty():
 		return PackedByteArray()
-	return _frames[_frames.size() - 1]
+	return _frames[_frames.size() - 1].duplicate()
 
 
 ## How many encoded frames the ring currently holds.
@@ -132,12 +214,13 @@ func get_buffered_frame_count() -> int:
 	return _frames.size()
 
 
-## One buffered frame by index, oldest first. An out-of-range index returns an
-## empty buffer rather than failing, so callers can probe the ring safely.
+## One buffered frame by index, oldest first, as a copy. An out-of-range index
+## returns an empty buffer rather than failing, so callers can probe the ring
+## safely.
 func get_buffered_frame(index: int) -> PackedByteArray:
 	if index < 0 or index >= _frames.size():
 		return PackedByteArray()
-	return _frames[index]
+	return _frames[index].duplicate()
 
 
 ## Total bytes currently held by the ring buffer.
@@ -170,9 +253,21 @@ func get_feed_texture() -> Texture2D:
 	return _viewport.get_texture()
 
 
-## True when the engine can actually produce an image for this feed.
-func has_rendering_device() -> bool:
-	return RenderingServer.get_rendering_device() != null
+## What the last capture attempt learned about this engine's ability to hand
+## back a feed image. UNKNOWN until something has tried.
+func get_feed_capability() -> FeedCapability:
+	return _capability
+
+
+## True once a capture attempt has actually produced an image.
+func feed_is_capturable() -> bool:
+	return _capability == FeedCapability.AVAILABLE
+
+
+func _exit_tree() -> void:
+	if _encode_task_id != -1 and not WorkerThreadPool.is_task_completed(_encode_task_id):
+		WorkerThreadPool.wait_for_task_completion(_encode_task_id)
+	_encode_task_id = -1
 
 
 func _apply_viewport_settings() -> void:
@@ -203,13 +298,28 @@ func _sync_camera_pose() -> void:
 	_camera.global_transform = pose
 
 
+## Attempts the readback and records what it learned. Returns null when the
+## engine cannot produce an image, which is the headless case, and when the
+## viewport has not yet redrawn at a freshly changed size.
 func _grab_feed_image() -> Image:
-	if _viewport == null or not has_rendering_device():
+	if _viewport == null:
+		return null
+	if _frames_until_feed_is_drawn > 0:
 		return null
 	var texture := _viewport.get_texture()
 	if texture == null:
+		_capability = FeedCapability.UNAVAILABLE
 		return null
-	return texture.get_image()
+	var image := texture.get_image()
+	if image == null or image.is_empty():
+		_capability = FeedCapability.UNAVAILABLE
+		return null
+	if image.get_size() != _viewport.size:
+		# The texture is still the pre-resize one; treat it as not ready rather
+		# than storing a frame that does not match the configured resolution.
+		return null
+	_capability = FeedCapability.AVAILABLE
+	return image
 
 
 func _trim_buffer() -> void:

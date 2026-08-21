@@ -74,12 +74,12 @@ uygulanır ve kamera doğru yere geçer.
 
 | Parametre | Varsayılan | Etkisi |
 | --- | --- | --- |
-| `fpv_resolution` | 320 × 180 | Feed ve yakalanan PNG çözünürlüğü |
+| `fpv_resolution` | 320 × 180 | Feed ve yakalanan PNG çözünürlüğü; her kenar 16–1920 arasına kırpılır |
 | `fpv_fov` | 95° | Onboard lensin görüş açısı |
 | `fpv_pitch_degrees` | −12° | Lensin aşağı bakış açısı |
 | `capture_enabled` | açık | Kapalıyken feed görünür kalır, yalnızca yakalama durur |
 | `captures_per_second` | 4.0 | Otomatik yakalama hızı; 2–5 aralığına kırpılır |
-| `buffer_frame_count` | 8 | Halkada tutulan kare sayısı; en az 1 |
+| `buffer_frame_count` | 8 | Halkada tutulan kare sayısı; 1–64 arasına kırpılır |
 
 ### FPV paneli (`HUD/FpvPanel`)
 
@@ -89,6 +89,7 @@ uygulanır ve kamera doğru yere geçer.
 | `panel_margin` | 20 × 16 | Sağ üst köşeden uzaklık |
 | `border_width` | 2.0 | Çerçeve kalınlığı |
 | `border_color` | açık gri | Çerçeve rengi |
+| `reserved_left_px` | 340 | Solda HUD'a bırakılan alan; sığmazsa panel gizlenir |
 | `effect_enabled` | açık | Scanline ve gürültüyü açar/kapatır |
 | `scanline_strength` | 0.14 | Çizgilerin koyultma miktarı |
 | `scanline_density` | 90 | Panel yüksekliğine düşen çizgi sayısı |
@@ -153,6 +154,9 @@ yalnızca altyapı hazırdır.
 | `clear_buffer()` | Halkayı boşaltır. |
 
 Halka `buffer_frame_count` kareyi aşmaz; yeni kare geldiğinde **en eski** düşer.
+Varsayılan 8 kare × 320×180 PNG ≈ 150–500 KB; en kötü durumda (64 kare, 1920×1080)
+onlarca MB olabilir. Getirilen kareler kopyadır: döndürülen diziye yazmak halkayı
+bozmaz.
 Bir kare gecikmesi yaşanırsa kaçırılan yakalamalar telafi edilmez — sayaç
 sıfırlanır, böylece ilan edilen hızın üzerine çıkan bir seri oluşmaz.
 
@@ -160,8 +164,30 @@ sıfırlanır, böylece ilan edilen hızın üzerine çıkan bir seri oluşmaz.
 ilk chunk `IHDR`, son chunk `IEND`, ve geri decode edildiğinde feed
 çözünürlüğünde bir görüntü.
 
-**Ölçülen maliyet:** vsync kapalıyken, 1280×720 pencerede, feed kapalı 8.34 ms /
-açık 8.69 ms — **oran 1.042**, yani %4.2 artış (bütçe %10) ve 115 FPS.
+### Ölçülen maliyet
+
+Kolay yol burada işe yaramıyor: macOS/Metal'de ana döngü ekran yenileme hızına
+sabitleniyor — `VSYNC_DISABLED`, `VSYNC_MAILBOX`, `VSYNC_ADAPTIVE` ve
+`Engine.max_fps = 0` hepsi 60.0 FPS veriyor. Bu yüzden "ortalama kare süresi
+oranı" iki monitör sayısını böler ve feed ne kadar pahalı olursa olsun ~1.00
+okur. Godot'un görünüm başına GPU zamanlayıcısı da bu backend'de 0.0 ms
+raporluyor.
+
+Ölçülen ve iddia edilen şey bu yüzden **geç kare sayısı**: oyuncunun gerçekten
+gördüğü şey budur ve vsync altında da anlamlıdır.
+
+| Ölçüm | Feed kapalı | Feed açık |
+| --- | --- | --- |
+| Kare hızı | 60.0 FPS | 60.0 FPS |
+| Geç kare (>25 ms) | 0.00 /s | 0.00 /s |
+| En kötü kare | ~17.7 ms | ~18.4 ms |
+
+Bu, otomatik yakalamanın PNG encode'unu bir worker thread'e taşıdıktan sonraki
+sonuç. Encode ana iş parçacığındayken ölçüm **saniyede 3.75 geç kare** ve 28 ms
+en kötü kare gösteriyordu; teslim edilen sürüm bunu sıfıra indiriyor.
+
+`capture_now()` bilinçli olarak senkron kalır: çağıran anında bayt istediği için
+okuma ve encode onun iş parçacığında yapılır (~16 ms). Her karede çağırmayın.
 
 ## Doğrulama
 
@@ -245,5 +271,12 @@ tools/godot.sh             Godot ikilisini bulur ve çalıştırır
 - Ses, hasar modeli ve menü yoktur; kapsam dışı bırakılmıştır.
 - Yakalanan kareler yalnızca bellekte durur. Diske yazma ve dışarı gönderme bu
   fazın kapsamı dışındadır; altyapı hazır, taşıma katmanı yoktur.
-- Yakalama bir render cihazı gerektirir. Headless çalıştırmada `capture_now()`
-  boş tampon döndürüp uyarır; bu bir hata değil, kasıtlı davranıştır.
+- Yakalama, motorun görüntüyü geri okuyabilmesini gerektirir. Headless
+  çalıştırmada `capture_now()` boş tampon döndürüp bir kez uyarır ve otomatik
+  kadans durur; bu bir hata değil, kasıtlı davranıştır. Yetenek varsayımla değil,
+  deneyerek belirlenir — bazı backend'lerde render cihazı `null` görünse de geri
+  okuma çalışır.
+- Pencere 640 pikselden dar olduğunda panel kendini gizler: o genişlikte hız
+  göstergesinin üzerine binmeden sığamaz. `reserved_left_px` ile ayarlanabilir.
+- `FpvPanel.panel_size` ile `FpvCameraRig.fpv_resolution` farklıysa görüntü
+  ölçeklenir ve bir kez uyarı verilir; aynı tutmanız önerilir.

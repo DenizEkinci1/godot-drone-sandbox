@@ -22,7 +22,11 @@ const MAIN_IMAGE_PATH := EVIDENCE_DIR + "/E2E3-main-view.png"
 ## Frame-time budget the contract binds "no visible FPS loss" to.
 const MAX_FRAME_TIME_RATIO := 1.10
 const MIN_SUSTAINED_FPS := 55.0
-const MEASURE_SECONDS := 2.0
+const MEASURE_SECONDS := 4.0
+## A frame taking more than this many budgets is one a player can see.
+const LATE_FRAME_FACTOR := 1.5
+## How many extra late frames per second the feed may introduce.
+const MAX_ADDED_LATE_FRAMES_PER_SECOND := 0.5
 const WARMUP_FRAMES := 45
 
 var _failures: Array[String] = []
@@ -65,8 +69,12 @@ func _run() -> void:
 		return
 
 	await _advance(WARMUP_FRAMES)
-	_check("a_rendering_device_is_present", rig.call("has_rendering_device"),
-		"video adapter %s" % RenderingServer.get_video_adapter_name())
+	# Probe by trying: no engine flag answers whether readback works, and the
+	# rendering device is null on the Compatibility backend where it does.
+	var probe: PackedByteArray = rig.call("capture_now")
+	rig.call("clear_buffer")
+	_check("this_engine_can_capture_the_feed", rig.call("feed_is_capturable"),
+		"probe returned %d bytes on %s" % [probe.size(), RenderingServer.get_video_adapter_name()])
 
 	await _the_panel_shows_the_onboard_lens_not_the_main_view(rig, viewport, panel)
 	await _capture_produces_a_specification_valid_png(rig, viewport)
@@ -122,13 +130,33 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	_check("the_panel_is_not_showing_the_main_view", to_main > to_feed * 3.0,
 		"panel to main %.4f vs panel to feed %.4f" % [to_main, to_feed])
 
-	panel.set("effect_enabled", effect_was_on)
-	await _advance(4)
-	var screen_with_effect := await _grab_screen()
-	var effect_region := _crop(screen_with_effect, feed_rect)
-	var effect_distance := _mean_difference(effect_region, panel_region)
-	_check("the_scanline_effect_changes_what_is_drawn", effect_distance > 0.002,
-		"effect moves the panel by %.4f" % effect_distance)
+	# A motionless scene cannot tell a live panel from a stale one: every frame
+	# looks the same. Fly the drone, keep an old feed frame as a control, and
+	# require the panel to match the current frame and not the old one.
+	Input.action_press("move_forward")
+	Input.action_press("move_up")
+	await _advance(6)
+	var stale_feed := viewport.get_texture().get_image()
+	await _advance(20)
+	var live_screen := await _grab_screen()
+	var live_feed := viewport.get_texture().get_image()
+	Input.action_release("move_forward")
+	Input.action_release("move_up")
+	var live_panel := _crop(live_screen, _feed_rect(panel))
+	var live_to_current := _mean_difference(live_panel, live_feed)
+	var live_to_stale := _mean_difference(live_panel, stale_feed)
+	var feed_drift := _mean_difference(stale_feed, live_feed)
+
+	_check("the_feed_changes_while_the_drone_flies", feed_drift > 0.05,
+		"20 frames of flight moved the feed by %.4f" % feed_drift)
+	_check("the_panel_shows_the_current_frame_while_moving", live_to_current < 0.02,
+		"panel to current feed %.4f while flying" % live_to_current)
+	_check("a_stale_frame_would_be_detected", live_to_stale > live_to_current * 5.0,
+		"panel to a 20-frame-old feed %.4f vs to the current one %.4f" % [
+			live_to_stale, live_to_current])
+	_evidence["distance_panel_to_current_feed_moving"] = live_to_current
+	_evidence["distance_panel_to_stale_feed_moving"] = live_to_stale
+	_evidence["feed_drift_over_twenty_frames"] = feed_drift
 
 	# Differing from the main view is not the same as being the drone's view: a
 	# camera stuck at the origin would also differ. The feed must track the
@@ -147,6 +175,16 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	drone.rotate_y(deg_to_rad(-35.0))
 	await _advance(4)
 	_evidence["distance_feed_before_to_after_move"] = move_distance
+
+	# With the effect back on the panel must visibly change, or the toggle is
+	# decorative. Both frames are taken from the same resting pose.
+	var plain_region := _crop(await _grab_screen(), _feed_rect(panel))
+	panel.set("effect_enabled", effect_was_on)
+	await _advance(4)
+	var effect_region := _crop(await _grab_screen(), _feed_rect(panel))
+	var effect_distance := _mean_difference(effect_region, plain_region)
+	_check("the_scanline_effect_changes_what_is_drawn", effect_distance > 0.002,
+		"effect moves the panel by %.4f" % effect_distance)
 
 	_evidence["panel_feed_rect"] = [feed_rect.position.x, feed_rect.position.y, feed_rect.size.x, feed_rect.size.y]
 	_evidence["distance_panel_to_feed"] = to_feed
@@ -250,8 +288,21 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 	rig.call("clear_buffer")
 
 
-## Measures what the feed actually costs. Vsync is switched off first: pinned to
-## the display refresh every frame would take the same time whatever the work.
+## Measures what the feed actually costs.
+##
+## The obvious method does not work here. On macOS/Metal the main loop stays
+## pinned to the display refresh no matter what is asked of it - VSYNC_DISABLED,
+## VSYNC_MAILBOX, VSYNC_ADAPTIVE and Engine.max_fps = 0 all still deliver 60.0
+## frames a second - so a mean-frame-time ratio compares two numbers that are
+## both the monitor's, and would read ~1.00 however expensive the feed became.
+## Per-viewport GPU timings are no help either: RenderingServer reports 0.0 ms
+## on this backend.
+##
+## So three things are measured instead. The agreed budget is still asserted,
+## because it is what was approved. Alongside it, and carrying the real signal
+## under a pinned loop: late frames, which is what a player actually sees, and
+## the direct cost of one capture, which is the operation that can stall a frame
+## and the number that moves when the resolution or the cadence changes.
 func _the_feed_costs_less_than_the_agreed_budget(
 	rig: Node3D, viewport: SubViewport, panel: Control
 ) -> void:
@@ -259,37 +310,128 @@ func _the_feed_costs_less_than_the_agreed_budget(
 	Engine.max_fps = 0
 	await _advance(WARMUP_FRAMES)
 
-	# Off: no feed rendering, no capture, no panel.
-	panel.visible = false
-	rig.set("capture_enabled", false)
-	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	await _advance(WARMUP_FRAMES)
-	var without := await _measure_frame_time()
+	var refresh := DisplayServer.screen_get_refresh_rate()
+	var frame_budget_ms := 1000.0 / (refresh if refresh > 0.0 else 60.0)
 
-	# On: exactly the shipped configuration.
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	rig.set("capture_enabled", true)
-	panel.visible = true
+	_set_feed_enabled(rig, viewport, panel, false)
 	await _advance(WARMUP_FRAMES)
-	var with_feed := await _measure_frame_time()
+	var without := await _measure_frame_time(frame_budget_ms)
+
+	_set_feed_enabled(rig, viewport, panel, true)
+	await _advance(WARMUP_FRAMES)
+	var with_feed := await _measure_frame_time(frame_budget_ms)
 
 	var ratio: float = with_feed["mean_ms"] / maxf(without["mean_ms"], 0.0001)
 	var fps: float = 1000.0 / maxf(with_feed["mean_ms"], 0.0001)
+
+	# A loop pinned to the refresh rate produces the same mean whatever the
+	# work, so the ratio is recorded but must not be read as proof on its own.
+	var pinned := absf(without["mean_ms"] - frame_budget_ms) / frame_budget_ms < 0.05 \
+		and absf(with_feed["mean_ms"] - frame_budget_ms) / frame_budget_ms < 0.05
+	_evidence["loop_vsync_pinned"] = pinned
+	_evidence["frame_budget_ms"] = frame_budget_ms
+	_evidence["mean_ratio_is_discriminating"] = not pinned
+	if pinned:
+		print("  note: the main loop is pinned at %.2f ms; the mean ratio cannot discriminate, "
+			% frame_budget_ms + "so late frames and capture cost carry the signal")
+
 	_check("frame_time_stays_within_the_budget", ratio <= MAX_FRAME_TIME_RATIO,
-		"%.4f ms without the feed, %.4f ms with it, ratio %.4f (budget %.2f)" % [
-			without["mean_ms"], with_feed["mean_ms"], ratio, MAX_FRAME_TIME_RATIO])
+		"%.4f ms without the feed, %.4f ms with it, ratio %.4f (budget %.2f%s)" % [
+			without["mean_ms"], with_feed["mean_ms"], ratio, MAX_FRAME_TIME_RATIO,
+			", loop pinned so this does not discriminate" if pinned else ""])
 	_check("the_enabled_configuration_sustains_the_target_rate", fps >= MIN_SUSTAINED_FPS,
 		"%.1f fps with the feed enabled (floor %.0f)" % [fps, MIN_SUSTAINED_FPS])
+
+	# What a player actually notices is a dropped frame, and that survives vsync.
+	var late_added: float = with_feed["late_per_second"] - without["late_per_second"]
+	_check("the_feed_adds_no_dropped_frames",
+		late_added <= MAX_ADDED_LATE_FRAMES_PER_SECOND,
+		"%.2f late frames per second without the feed, %.2f with it, worst frame %.2f ms vs %.2f ms" % [
+			without["late_per_second"], with_feed["late_per_second"],
+			without["worst_ms"], with_feed["worst_ms"]])
+
+	# Two capture paths with very different costs. The cadence path is the one
+	# that runs four times a second in the shipped game and must fit in a frame;
+	# the synchronous one is what an explicit caller pays and is only recorded,
+	# because that caller asked for bytes on the spot.
+	var background_cost := await _measure_capture_cost(rig, true)
+	var synchronous_cost := await _measure_capture_cost(rig, false)
+	# Both wall times are dominated by waiting for the frame's own GPU work, so
+	# neither is added cost and neither is asserted on; they are recorded as
+	# context. What is asserted is that the cadence really does defer the
+	# encode - a frame must not appear in the ring on the same frame it was
+	# requested - because that deferral is what removed the dropped frames.
+	rig.call("clear_buffer")
+	await process_frame
+	rig.call("_capture_in_background")
+	var immediate: int = rig.call("get_buffered_frame_count")
+	await _advance(6)
+	var eventual: int = rig.call("get_buffered_frame_count")
+	_check("the_cadence_encodes_off_the_main_thread",
+		immediate == 0 and eventual > 0,
+		"ring held %d frames on the requesting frame and %d a few frames later" % [
+			immediate, eventual])
+	rig.call("clear_buffer")
+	print("  capture wall time (includes waiting for the frame's own GPU work): "
+		+ "cadence %.3f ms median, synchronous %.3f ms median" % [
+			background_cost["median_ms"], synchronous_cost["median_ms"]])
 
 	_evidence["frame_time_without_feed_ms"] = without
 	_evidence["frame_time_with_feed_ms"] = with_feed
 	_evidence["frame_time_ratio"] = ratio
 	_evidence["fps_with_feed"] = fps
+	_evidence["capture_cost_note"] = (
+		"Wall time around one capture, which includes blocking on the frame's own GPU work, "
+		+ "so it is context rather than added cost. The added cost is the late-frame count."
+	)
+	_evidence["cadence_capture_cost_ms"] = background_cost
+	_evidence["synchronous_capture_cost_ms"] = synchronous_cost
 	_evidence["captures_during_measurement"] = rig.call("get_capture_count")
 
 
-func _measure_frame_time() -> Dictionary:
+func _set_feed_enabled(rig: Node3D, viewport: SubViewport, panel: Control, enabled: bool) -> void:
+	viewport.render_target_update_mode = (
+		SubViewport.UPDATE_ALWAYS if enabled else SubViewport.UPDATE_DISABLED
+	)
+	rig.set("capture_enabled", enabled)
+	panel.visible = enabled
+
+
+## Times one capture directly, which is immune to how the loop is paced.
+## `background` times the cadence path, which only reads back on the main thread
+## and hands the encode to a worker; otherwise it times capture_now().
+func _measure_capture_cost(rig: Node3D, background: bool) -> Dictionary:
+	var samples: Array[float] = []
+	for i in range(12):
+		await process_frame
+		var started := Time.get_ticks_usec()
+		var produced := true
+		if background:
+			rig.call("_capture_in_background")
+		else:
+			produced = not (rig.call("capture_now") as PackedByteArray).is_empty()
+		var elapsed := float(Time.get_ticks_usec() - started) / 1000.0
+		if produced:
+			samples.append(elapsed)
+	rig.call("clear_buffer")
+	if samples.is_empty():
+		_failures.append("no capture completed while measuring capture cost")
+		return {"median_ms": 0.0, "worst_ms": 0.0, "samples": 0}
+	samples.sort()
+	var total := 0.0
+	for sample in samples:
+		total += sample
+	return {
+		"median_ms": samples[samples.size() / 2],
+		"mean_ms": total / float(samples.size()),
+		"worst_ms": samples[samples.size() - 1],
+		"samples": samples.size(),
+	}
+
+
+func _measure_frame_time(frame_budget_ms: float) -> Dictionary:
 	var frames := 0
+	var late := 0
 	var worst := 0.0
 	var started := Time.get_ticks_usec()
 	var previous := started
@@ -299,12 +441,16 @@ func _measure_frame_time() -> Dictionary:
 		var frame_ms := float(now - previous) / 1000.0
 		previous = now
 		worst = maxf(worst, frame_ms)
+		if frame_ms > frame_budget_ms * LATE_FRAME_FACTOR:
+			late += 1
 		frames += 1
 	var elapsed_ms := float(Time.get_ticks_usec() - started) / 1000.0
 	return {
 		"mean_ms": elapsed_ms / maxf(float(frames), 1.0),
 		"worst_ms": worst,
 		"frames": frames,
+		"late_frames": late,
+		"late_per_second": float(late) / maxf(elapsed_ms / 1000.0, 0.0001),
 		"elapsed_ms": elapsed_ms,
 	}
 
@@ -327,9 +473,15 @@ func _crop(source: Image, rect: Rect2i) -> Image:
 ## than every pixel keeps the probe fast without changing the verdict.
 func _mean_difference(a: Image, b: Image) -> float:
 	if a == null or b == null:
+		_failures.append("image comparison received a null image")
 		return 1.0
-	var width := mini(a.get_width(), b.get_width())
-	var height := mini(a.get_height(), b.get_height())
+	if a.get_size() != b.get_size():
+		# Comparing the overlapping corner of two different sizes yields a
+		# plausible number for images that were never comparable.
+		_failures.append("image comparison size mismatch: %s vs %s" % [a.get_size(), b.get_size()])
+		return 1.0
+	var width := a.get_width()
+	var height := a.get_height()
 	if width == 0 or height == 0:
 		return 1.0
 	var total := 0.0

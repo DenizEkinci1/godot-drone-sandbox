@@ -72,10 +72,11 @@ func _run() -> void:
 	await _resolution_and_fov_exports_reach_the_feed(rig, viewport, fpv_camera)
 	_capture_rate_is_clamped_to_the_supported_band(rig)
 	_buffer_bound_never_drops_below_one_frame(rig)
-	_capture_degrades_gracefully_without_a_rendering_device(rig)
-	_the_cadence_gate_fires_only_after_the_interval(rig)
+	await _capture_degrades_gracefully_without_a_rendering_device(rig)
+	await _the_cadence_gate_fires_only_after_the_interval(rig)
 	_disabled_capture_never_attempts_a_frame(rig)
 	_every_tuning_value_is_exported(rig)
+	_handed_out_frames_are_copies(rig)
 	_the_rig_adds_no_collision_to_the_drone(drone)
 
 	for failure in _failures:
@@ -204,16 +205,32 @@ func _capture_rate_is_clamped_to_the_supported_band(rig: RigScript) -> void:
 func _buffer_bound_never_drops_below_one_frame(rig: RigScript) -> void:
 	var original := rig.buffer_frame_count
 	rig.buffer_frame_count = 0
-	_check("buffer_bound_floors_at_one", rig.buffer_frame_count == 1,
+	_check("buffer_bound_floors_at_one", rig.buffer_frame_count == rig.MIN_BUFFER_FRAMES,
 		"bound = %d for a requested 0" % rig.buffer_frame_count)
+	rig.buffer_frame_count = 100000
+	_check("buffer_bound_honours_its_declared_ceiling",
+		rig.buffer_frame_count == rig.MAX_BUFFER_FRAMES,
+		"bound = %d for a requested 100000" % rig.buffer_frame_count)
 	rig.buffer_frame_count = original
+	var original_resolution := rig.fpv_resolution
+	rig.fpv_resolution = Vector2i(99999, 0)
+	_check("feed_resolution_is_clamped_to_its_declared_range",
+		rig.fpv_resolution == Vector2i(rig.MAX_FEED_SIDE, rig.MIN_FEED_SIDE),
+		"resolution %s for a requested (99999, 0)" % rig.fpv_resolution)
+	rig.fpv_resolution = original_resolution
 
 
 ## Headless has no rendering device. Capture must say so and return nothing
 ## rather than crash, block on a frame that will never be drawn, or store junk.
 func _capture_degrades_gracefully_without_a_rendering_device(rig: RigScript) -> void:
-	_check("no_rendering_device_in_this_run", not rig.has_rendering_device(),
-		"has_rendering_device = %s" % rig.has_rendering_device())
+	# The resolution exports were exercised just above, and a resize holds the
+	# readback off for a couple of frames; let those elapse so this measures the
+	# no-device path rather than the not-yet-drawn one.
+	await _advance(4)
+	_check("capability_is_unknown_before_anything_tries",
+		rig.get_feed_capability() == rig.FeedCapability.UNKNOWN
+			or rig.get_feed_capability() == rig.FeedCapability.UNAVAILABLE,
+		"capability is %d before the first probe" % rig.get_feed_capability())
 	var skipped_before := rig.get_skipped_capture_count()
 	var buffer := rig.capture_now()
 	_check("capture_returns_an_empty_buffer_without_a_device", buffer.is_empty(),
@@ -225,6 +242,9 @@ func _capture_degrades_gracefully_without_a_rendering_device(rig: RigScript) -> 
 	_check("latest_frame_is_empty_when_nothing_was_captured",
 		rig.get_latest_frame().is_empty(),
 		"latest frame holds %d bytes" % rig.get_latest_frame().size())
+	_check("a_failed_probe_marks_the_feed_uncapturable",
+		rig.get_feed_capability() == rig.FeedCapability.UNAVAILABLE and not rig.feed_is_capturable(),
+		"capability is %d after a failed probe" % rig.get_feed_capability())
 
 
 ## Drives the cadence with controlled deltas. Headless frames advance far faster
@@ -235,30 +255,41 @@ func _the_cadence_gate_fires_only_after_the_interval(rig: RigScript) -> void:
 	rig.set_process(false)
 	rig.capture_enabled = true
 	var interval := rig.get_capture_interval()
-	# One full interval always fires and resets the accumulator to zero, which
-	# is the only way to reach a known state through the real entry point.
-	rig._process(interval)
 
-	var before_short := rig.get_skipped_capture_count()
-	rig._process(interval * 0.4)
+	# The latch from the earlier probe would suppress the cadence entirely, so
+	# the gate is measured on a second rig that has not probed yet.
+	var fresh := (load("res://scenes/drone.tscn") as PackedScene).instantiate()
+	root.add_child(fresh)
+	await process_frame
+	var probe := fresh.get_node("VisualPivot/FpvRig") as RigScript
+	probe.set_process(false)
+	probe.capture_enabled = true
+
+	var before_short := probe.get_skipped_capture_count()
+	probe._process(interval * 0.4)
 	_check("no_capture_before_the_interval_elapses",
-		rig.get_skipped_capture_count() == before_short,
+		probe.get_skipped_capture_count() == before_short,
 		"%.3f s of a %.3f s interval produced %d attempts" % [
-			interval * 0.4, interval, rig.get_skipped_capture_count() - before_short])
+			interval * 0.4, interval, probe.get_skipped_capture_count() - before_short])
 
-	var before_long := rig.get_skipped_capture_count()
-	rig._process(interval * 0.7)
+	var before_long := probe.get_skipped_capture_count()
+	probe._process(interval * 0.7)
 	_check("one_capture_once_the_interval_is_reached",
-		rig.get_skipped_capture_count() == before_long + 1,
+		probe.get_skipped_capture_count() == before_long + 1,
 		"crossing the interval produced %d attempt(s)" % (
-			rig.get_skipped_capture_count() - before_long))
+			probe.get_skipped_capture_count() - before_long))
 
-	var before_burst := rig.get_skipped_capture_count()
-	rig._process(interval * 10.0)
-	_check("a_long_hitch_drops_captures_instead_of_bursting",
-		rig.get_skipped_capture_count() == before_burst + 1,
-		"a %.2f s frame produced %d attempts" % [
-			interval * 10.0, rig.get_skipped_capture_count() - before_burst])
+	# That attempt failed, so the cadence must now be latched off rather than
+	# retrying several times a second for the rest of the run.
+	var before_latched := probe.get_skipped_capture_count()
+	probe._process(interval * 10.0)
+	probe._process(interval * 10.0)
+	_check("the_cadence_latches_off_after_a_failed_probe",
+		probe.get_skipped_capture_count() == before_latched,
+		"two further intervals produced %d attempts" % (
+			probe.get_skipped_capture_count() - before_latched))
+	fresh.queue_free()
+	await process_frame
 	rig.set_process(true)
 
 
@@ -284,6 +315,17 @@ func _every_tuning_value_is_exported(rig: RigScript) -> void:
 			missing.append(name)
 	_check("every_tuning_value_is_exported", missing.is_empty(),
 		"missing exports: %s" % str(missing))
+
+
+## A caller writing into a frame it was handed must not reach into the ring.
+## Without a device the ring stays empty, so this checks the copy contract on
+## the empty path and the windowed probe checks it on a real frame.
+func _handed_out_frames_are_copies(rig: RigScript) -> void:
+	var handed := rig.get_latest_frame()
+	handed.append(1)
+	_check("a_handed_out_frame_is_detached_from_the_ring",
+		rig.get_latest_frame().is_empty(),
+		"ring still reports %d bytes after the caller appended" % rig.get_latest_frame().size())
 
 
 ## The rig is visual only. If it ever brought a collider the drone would start

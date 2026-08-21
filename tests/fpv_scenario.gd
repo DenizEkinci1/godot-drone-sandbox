@@ -92,6 +92,7 @@ func _run() -> void:
 	_the_rig_rides_the_drone(drone, rig, viewport)
 	_the_chase_camera_still_owns_the_screen(chase, fpv_camera)
 	_the_panel_is_in_the_hud_and_clear_of_the_readout(main, panel)
+	await _the_panel_behaves_across_window_sizes(main, panel, configured)
 	_the_panel_drives_the_shader_from_its_exports(panel)
 	_the_shader_compiles_and_exposes_its_uniforms()
 	await _capture_degrades_without_a_rendering_device(rig)
@@ -161,6 +162,50 @@ func _the_panel_is_in_the_hud_and_clear_of_the_readout(main: Node, panel: Contro
 	_evidence["panel_rect"] = [panel_rect.position.x, panel_rect.position.y, panel_rect.size.x, panel_rect.size.y]
 
 
+## The panel must never leave the screen and never cover the rest of the HUD,
+## at any window size the player can drag the window to.
+func _the_panel_behaves_across_window_sizes(
+	main: Node, panel: Control, configured: Vector2i
+) -> void:
+	var readout := main.get_node("HUD/Readout") as Label
+	var hint := main.get_node("HUD/Hint") as Label
+	var offences: Array[String] = []
+	var hidden_at: Array[int] = []
+	for width in [1920, 1280, 1024, 800, 640, 500, 400]:
+		root.size = Vector2i(width, 720)
+		await process_frame
+		await process_frame
+		if not panel.visible:
+			hidden_at.append(width)
+			continue
+		var rect: Rect2 = panel.call("get_panel_rect")
+		var screen := root.get_visible_rect()
+		if not screen.encloses(rect):
+			offences.append("%d: panel %s leaves the screen %s" % [width, rect, screen])
+		if rect.intersects(Rect2(readout.global_position, readout.size)):
+			offences.append("%d: panel %s covers the readout" % [width, rect])
+		if rect.intersects(Rect2(hint.global_position, hint.size)):
+			offences.append("%d: panel %s covers the control hint" % [width, rect])
+	_check("panel_stays_on_screen_and_clear_of_the_hud_at_every_width",
+		offences.is_empty(),
+		"widths hidden for lack of room: %s; offences: %s" % [str(hidden_at), str(offences)])
+
+	# An oversized panel must hide rather than hang off the edge.
+	root.size = configured
+	await process_frame
+	var original_size: Vector2i = panel.get("panel_size")
+	panel.set("panel_size", Vector2i(1600, 900))
+	await process_frame
+	_check("an_oversized_panel_hides_instead_of_leaving_the_screen",
+		not panel.visible,
+		"panel visible=%s at 1600x900 in a %s window" % [panel.visible, configured])
+	panel.set("panel_size", original_size)
+	await process_frame
+	_check("the_panel_returns_when_it_fits_again", panel.visible,
+		"panel visible=%s back at %s" % [panel.visible, original_size])
+	_evidence["panel_hidden_at_widths"] = hidden_at
+
+
 func _the_panel_drives_the_shader_from_its_exports(panel: Control) -> void:
 	var feed := panel.get_node("Border/Feed") as TextureRect
 	var material := feed.material as ShaderMaterial
@@ -213,8 +258,8 @@ func _the_shader_compiles_and_exposes_its_uniforms() -> void:
 
 
 func _capture_degrades_without_a_rendering_device(rig: Node3D) -> void:
-	_check("this_run_has_no_rendering_device", not rig.call("has_rendering_device"),
-		"has_rendering_device = %s" % rig.call("has_rendering_device"))
+	_check("this_run_cannot_capture_a_feed", not rig.call("feed_is_capturable"),
+		"feed_is_capturable = %s" % rig.call("feed_is_capturable"))
 	var skipped_before: int = rig.call("get_skipped_capture_count")
 	var buffer: PackedByteArray = rig.call("capture_now")
 	# Let the automatic cadence run too: it must not block or store anything.
