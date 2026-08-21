@@ -1,9 +1,10 @@
-[gd_scene load_steps=34 format=3]
+[gd_scene load_steps=35 format=3]
 
 [ext_resource type="Script" path="res://scripts/session_controller.gd" id="1_session"]
 [ext_resource type="PackedScene" path="res://scenes/helipad.tscn" id="2_helipad"]
 [ext_resource type="PackedScene" path="res://scenes/drone.tscn" id="3_drone"]
 [ext_resource type="Script" path="res://scripts/drone_hud.gd" id="4_hud"]
+[ext_resource type="PackedScene" uid="uid://fpvpanel" path="res://scenes/fpv_panel.tscn" id="5_fpv_panel"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
 sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
@@ -374,3 +375,5 @@ theme_override_colors/font_outline_color = Color(0, 0, 0, 0.75)
 theme_override_constants/outline_size = 5
 theme_override_font_sizes/font_size = 16
 text = "controls"
+
+[node name="FpvPanel" parent="HUD" instance=ExtResource("5_fpv_panel")]
