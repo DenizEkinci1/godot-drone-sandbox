@@ -1,0 +1,17 @@
+{
+  "helipad_top_down.png": {
+    "found": true,
+    "box": { "x": 475, "y": 195, "width": 330, "height": 330 },
+    "derivation": "Camera-geometry projection, independent of the detector under test. This image is byte-identical (sha256 0c49502fef938d0a19e363b8f310391daf41577006d6b2dc0f2419b19394f1cb) to test-output/E2E4-helipad.png, produced by tests/render_probe.gd with a Camera3D at Transform3D(Basis(Vector3(1,0,0), deg_to_rad(-90.0)), Vector3(0,20,0)) - directly above the helipad, looking straight down - into a 1280x720 viewport, the project's configured window size (project.godot window/size/viewport_width=1280, viewport_height=720). The marker's outer edge is the white base disc in scenes/helipad.tscn, a cylinder of radius 7.0 at local y=0.06; sampling 256 points evenly around that circle at world y=0.09 (the disc stack's mid-height) and projecting each through Camera3D.unproject_position() with the same transform and viewport size gives the pixel bounding box recorded above. unproject_position() is pure camera math and needs no rendering device, so the projection was computed headless. Cross-checked two ways: an HSV colour-threshold scan of the actual image, restricted to a generous crop around the projected box, found marker-coloured pixels spanning x 475-804 and y 195-524 - within one pixel of the projection on every edge; and detect_helipad() on this exact file independently returns the identical box, x=475 y=195 width=330 height=330, confidence 0.9487."
+  },
+  "chase_no_helipad.png": {
+    "found": false,
+    "box": null,
+    "derivation": "Captured by a scratch Godot script (not committed - only its output is) that moved the drone to (1500, 5, 1500) before the first frame rendered, then captured the main viewport through the chase Camera3D on CameraBoom. That position is about 2100 units from the helipad at the origin, and the ground plane's own half-extent is 2000 units (scenes/main.tscn PlaneMesh size 4000x4000), so the position sits near the edge of the playable area with nothing placed anywhere near it - every building and tree in scenes/main.tscn sits within roughly +-50 units of the origin. Confirmed absent by an HSV colour-threshold scan of the actual saved image finding zero marker-red pixels (0 of 921600), and by a luminance-range check of 0.9725 across the frame ruling out a blank or frozen capture. detect_helipad() on this file independently returns found=False."
+  },
+  "fpv_panel_no_helipad.png": {
+    "found": false,
+    "box": null,
+    "derivation": "Captured in the same run as chase_no_helipad.png, from the drone's onboard FpvCamera (Drone/VisualPivot/FpvRig/FpvViewport, 320x180) rather than the chase camera, at the same far position. Confirmed absent the same way: zero marker-red pixels (0 of 57600) in an HSV colour-threshold scan, luminance range 0.651 ruling out a blank frame, and detect_helipad() independently returns found=False."
+  }
+}

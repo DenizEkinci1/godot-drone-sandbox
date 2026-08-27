@@ -1,0 +1,2 @@
+# Keeps the Godot importer out of the Python service: nothing here is a
+# game resource, and scanning it only slows the editor down.

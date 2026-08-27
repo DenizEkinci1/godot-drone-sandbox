@@ -12,3 +12,9 @@
 
 # Test reports (regenerated, not source)
 test-output/
+
+# Python service virtual environment and caches
+services/helipad-detector/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/

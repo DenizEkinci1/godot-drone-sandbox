@@ -1,0 +1,12 @@
+# Pinned to the versions this service was built and measured against on
+# Python 3.14.6. Headless OpenCV is deliberate: the service never opens a
+# window, and the headless wheel drops the GUI dependencies.
+fastapi==0.141.1
+uvicorn==0.52.4
+python-multipart==0.0.32
+opencv-python-headless==5.0.0.93
+numpy==2.5.2
+
+# Test and proof dependencies.
+pytest==9.1.1
+httpx==0.28.1

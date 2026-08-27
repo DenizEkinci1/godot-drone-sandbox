@@ -1,0 +1,425 @@
+"""HTTP-layer tests: the response contract, the 400 paths, and parity with
+calling the detector directly on the same bytes.
+
+The detector itself is proven in test_detector.py; these tests are about what
+the HTTP layer adds - content-type handling, the bounded reader, and mapping
+ImageDecodeError to 400 - not about re-proving detection accuracy.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+import zlib
+
+import numpy as np
+import pytest
+
+from app.detector import DetectorSettings, detect_helipad
+from app.main import SETTINGS, _read_body_bounded
+from tests import synthetic
+
+
+def _post(client, data: bytes, filename: str = "upload.png", content_type: str = "image/png"):
+    return client.post("/detect", files={"file": (filename, data, content_type)})
+
+
+def test_a_real_marker_matches_the_detector_called_directly(client):
+    payload = synthetic.encode_png(synthetic.render_helipad()[0])
+    expected = detect_helipad(payload, SETTINGS).as_dict()
+
+    response = _post(client, payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["found"] == expected["found"]
+    assert body["box"] == expected["box"]
+    assert body["confidence"] == expected["confidence"]
+
+
+def test_the_response_is_the_closed_three_field_contract(client):
+    """box_is_red_core stays internal to the detector.
+
+    Detection.as_dict() carries a fourth field; the approved STEP-2 contract
+    is {found, box, confidence} only, and surfacing a new field is a shape
+    change nobody has authorized. If this breaks, the contract changed and
+    needs its own sign-off, not a silent pass-through of as_dict().
+    """
+    payload = synthetic.encode_png(synthetic.render_helipad()[0])
+    response = _post(client, payload)
+    assert response.status_code == 200
+    assert set(response.json()) == {"found", "box", "confidence"}
+
+
+def test_a_negative_image_reports_not_found_with_a_null_box(client):
+    payload = synthetic.encode_png(synthetic.render_red_disc_without_white())
+    response = _post(client, payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["found"] is False
+    assert body["box"] is None
+
+
+def test_a_jpeg_upload_is_also_accepted(client):
+    payload = synthetic.encode_jpeg(synthetic.render_helipad()[0])
+    response = _post(client, payload, filename="upload.jpg", content_type="image/jpeg")
+    assert response.status_code == 200
+    assert response.json()["found"] is True
+
+
+def test_an_empty_upload_is_rejected_not_reported_as_absent(client):
+    """A broken upload must never look like a completed 'nothing found' answer."""
+    response = _post(client, b"")
+    assert response.status_code == 400
+    assert "empty" in response.json()["detail"]
+
+
+def test_undecodable_bytes_are_rejected_with_400(client):
+    response = _post(client, b"this is not an image, it is prose")
+    assert response.status_code == 400
+    assert "not a PNG or JPEG" in response.json()["detail"]
+
+
+def test_an_unsupported_content_type_is_rejected_before_any_decoding(client):
+    response = _post(client, b"hello world", filename="notes.txt", content_type="text/plain")
+    assert response.status_code == 400
+    assert "content type" in response.json()["detail"]
+
+
+def test_a_request_with_no_content_type_header_at_all_is_a_clean_400(client):
+    """The cumulative branch review's second finding: this used to be a 500.
+
+    Moving from a declarative UploadFile parameter to a raw Request (to fix
+    SEC-1, the unbounded-read finding) meant this module took over deciding
+    what happens when there is no multipart boundary to find at all - and the
+    first version of that decision let a missing Content-Type header reach
+    MultiPartParser.parse(), which does self.headers["Content-Type"] as a
+    plain dict lookup and raises KeyError, not caught by this module's own
+    except MultiPartException. httpx sets no Content-Type header for a bare
+    `content=` body, which is exactly this case.
+    """
+    response = client.post("/detect", content=b"hello world")
+    assert response.status_code == 400
+    assert "multipart/form-data" in response.json()["detail"]
+
+
+def test_a_generic_content_type_falls_back_to_byte_level_detection(client):
+    """A generic or absent content type is not the same as an unsupported one.
+
+    A client that does not know or will not declare a specific type sends
+    application/octet-stream, or nothing the multipart layer can infer from
+    an extensionless filename - httpx itself defaults to octet-stream in that
+    case, which is what first caught this. Neither is a claim about the
+    format, so the byte-level check in detect_helipad is what actually
+    decides, and a genuine PNG must still succeed either way.
+    """
+    payload = synthetic.encode_png(synthetic.render_helipad()[0])
+
+    response = client.post("/detect", files={"file": ("upload", payload, None)})
+    assert response.status_code == 200
+    assert response.json()["found"] is True
+
+    response = client.post(
+        "/detect", files={"file": ("upload.png", payload, "application/octet-stream")}
+    )
+    assert response.status_code == 200
+    assert response.json()["found"] is True
+
+
+def test_a_jpeg_upload_declared_with_the_non_standard_jpg_alias_is_accepted(client):
+    """image/jpg is in the accepted set but was never exercised.
+
+    It is not an IANA-registered type - image/jpeg is - but some clients send
+    it anyway, which is why it is accepted rather than pruned. Confirmed by
+    mutation that nothing else in the suite reaches this value: removing it
+    from _ACCEPTED_CONTENT_TYPES left every test green.
+    """
+    payload = synthetic.encode_jpeg(synthetic.render_helipad()[0])
+    response = client.post("/detect", files={"file": ("upload.jpg", payload, "image/jpg")})
+    assert response.status_code == 200
+    assert response.json()["found"] is True
+
+
+def test_content_type_matching_ignores_case_and_parameters(client):
+    """A media type is case-insensitive by definition (RFC 6838 4.2), and a
+    Content-Type header may carry parameters after the type (RFC 2045 5.1).
+    Comparing the raw header string rejected IMAGE/PNG and anything with a
+    trailing parameter - not because the format was wrong, but because the
+    comparison had not normalized what it was comparing against.
+    """
+    payload = synthetic.encode_png(synthetic.render_helipad()[0])
+    for content_type in (
+        "IMAGE/PNG",
+        "Image/Png",
+        "image/png; charset=binary",
+        "image/png ",
+        "APPLICATION/OCTET-STREAM",
+    ):
+        response = client.post("/detect", files={"file": ("upload.png", payload, content_type)})
+        assert response.status_code == 200, (
+            f"content type {content_type!r} was rejected but should normalize to an accepted one"
+        )
+        assert response.json()["found"] is True
+
+
+def test_an_oversized_upload_is_rejected_with_400_not_500(client):
+    oversized = b"\x89PNG\r\n\x1a\n" + b"\x00" * SETTINGS.max_upload_bytes
+    assert len(oversized) > SETTINGS.max_upload_bytes
+    response = _post(client, oversized)
+    assert response.status_code == 400
+    assert "byte limit" in response.json()["detail"]
+
+
+def _real_png_padded_to(target_bytes: int) -> bytes:
+    """A genuinely valid, decodable PNG at close to an exact byte length.
+
+    Pads with a private ancillary chunk (lowercase first letter, per the PNG
+    spec, so a decoder that does not recognise it must skip it rather than
+    fail) inserted just before IEND, filled with incompressible bytes so its
+    size is not lost to zlib on re-encode.
+    """
+    image, _ = synthetic.render_helipad(size=(1600, 1600), centre=(800, 800), radius=700)
+    import cv2
+
+    ok, buffer = cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 0])
+    assert ok
+    data = bytearray(buffer.tobytes())
+    assert len(data) < target_bytes, "base render is not small enough to pad up from"
+    pad_len = target_bytes - len(data) - 12
+    chunk_type = b"meXt"
+    chunk_data = np.random.default_rng(0).integers(0, 256, pad_len, dtype=np.uint8).tobytes()
+    crc = zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF
+    chunk = struct.pack(">I", pad_len) + chunk_type + chunk_data + struct.pack(">I", crc)
+    insert_at = len(data) - 12  # right before the IEND chunk
+    data = data[:insert_at] + chunk + data[insert_at:]
+    return bytes(data)
+
+
+def test_a_file_right_at_the_byte_ceiling_is_not_falsely_rejected(client):
+    """The cumulative branch review's other finding: multipart framing counted
+    against the file's own budget.
+
+    The bounded read that fixed SEC-1 was first written to stop at exactly
+    max_upload_bytes - but that bound covers the whole multipart body, and the
+    boundary line plus the file part's own Content-Disposition and
+    Content-Type headers add on the order of 150-200 bytes on top of the
+    file's content. A file legitimately at the documented ceiling was pushed
+    just over that raw-body bound by bytes that were never its own, and
+    rejected with a misleading "exceeds the byte limit" for content that did
+    not. This is a real, valid, decodable PNG at exactly max_upload_bytes.
+    """
+    payload = _real_png_padded_to(SETTINGS.max_upload_bytes)
+    assert len(payload) == SETTINGS.max_upload_bytes
+    response = _post(client, payload)
+    assert response.status_code == 200, (
+        f"a file at exactly the documented ceiling was rejected: {response.json()}"
+    )
+    assert response.json()["found"] is True
+
+
+def test_a_header_heavy_part_still_does_not_falsely_reject_a_near_ceiling_file(client):
+    """The first margin (8 KiB) was itself defeated by overhead, not content.
+
+    Six custom headers on the file part, each individually within the
+    parser's own limits, push framing to about 18 KB for a file 100 bytes
+    under the ceiling - comfortably past the first margin, comfortably under
+    the current one. python_multipart does in fact cap both header count (8)
+    and header line length (~4.2 KB) per part - DEFAULT_MAX_HEADER_COUNT and
+    DEFAULT_MAX_HEADER_SIZE - which is what makes the current margin a
+    provable bound rather than another guess; this fixture stays well inside
+    those caps to prove the margin holds for realistic-shaped abuse, not only
+    in the narrow theoretical worst case.
+    """
+    payload = _real_png_padded_to(SETTINGS.max_upload_bytes - 100)
+    boundary = b"----margintest"
+    extra_headers = b"".join(
+        f"X-Custom-Header-{i}: {'z' * 3000}\r\n".encode() for i in range(6)
+    )
+    prefix = (
+        b"--" + boundary + b'\r\nContent-Disposition: form-data; name="file"; '
+        b'filename="x.png"\r\nContent-Type: image/png\r\n' + extra_headers + b"\r\n"
+    )
+    body = prefix + payload + b"\r\n--" + boundary + b"--\r\n"
+    response = client.post(
+        "/detect",
+        content=body,
+        headers={"content-type": f"multipart/form-data; boundary={boundary.decode()}"},
+    )
+    assert response.status_code == 200, (
+        f"a near-ceiling file was rejected because of header overhead, not content: {response.json()}"
+    )
+    assert response.json()["found"] is True
+
+
+@pytest.mark.parametrize(
+    "label,content_type,body",
+    [
+        (
+            "empty boundary value",
+            "multipart/form-data; boundary=",
+            b"--\r\n\r\n--\r\n",
+        ),
+        (
+            "delimiter lines that do not match the declared boundary",
+            "multipart/form-data; boundary=realboundary",
+            b'--realboundary\r\nContent-Disposition: form-data; name="file"; '
+            b'filename="x.png"\r\nContent-Type: image/png\r\n\r\nDATA\r\n--WRONGboundary--\r\n',
+        ),
+        (
+            "a malformed quoted boundary",
+            'multipart/form-data; boundary="unterminated',
+            b"--x\r\n\r\n",
+        ),
+    ],
+)
+def test_a_malformed_multipart_body_is_a_clean_400_not_a_500(client, label, content_type, body):
+    """python_multipart's own parser raises outside Starlette's exception type.
+
+    Starlette's MultiPartException covers only the checks Starlette makes
+    itself (too many files/fields, a part over max_part_size, a missing
+    boundary parameter). The byte-level state machine underneath - invoked
+    from inside MultiPartParser.parse() - raises python_multipart's own
+    FormParserError (or a subclass) for a genuinely malformed stream, and
+    that is a different exception hierarchy entirely. All three shapes here
+    escaped a narrower `except MultiPartException` as an unhandled 500.
+    """
+    response = client.post("/detect", content=body, headers={"content-type": content_type})
+    assert response.status_code == 400, f"{label}: got {response.status_code}, not a clean 400"
+
+
+def test_extra_form_fields_are_rejected_not_silently_ignored(client):
+    """A different gap than the margin, found while investigating it.
+
+    This is not another instance of BODY-1/MARGIN-1 (a legitimate file
+    falsely rejected) - a request carrying fields this endpoint's contract
+    never defines was never legitimate to begin with. What was actually
+    wrong: before max_fields=0 was added to the parser, such a request was
+    silently ACCEPTED - Starlette's own default (max_fields=1000) tolerates
+    20 small decoy fields without complaint, form.get("file") still finds
+    the real file, and the decoys are processed and thrown away with no
+    signal that the request did not match the contract at all. Measured:
+    with the parser left at its default, this exact request returns 200 and
+    a correct detection, the decoys completely invisible to the caller.
+    Confirmed by mutation - removing max_fields=0 reproduces that silent
+    acceptance exactly. A large-decoy-count variant (950 fields) was tried
+    first and found to prove nothing on its own: its ~305 KB of decoy
+    overhead is bigger than the 256 KiB margin in app/main.py, but paired
+    with a near-ceiling file that made the REQUEST'S TOTAL SIZE exceed the
+    full rejection threshold (max_upload_bytes + margin, 8,650,752 bytes
+    against a measured 8,693,058) - rejected by the margin regardless of
+    field count, so it did not discriminate this fix at all.
+    """
+    import cv2
+
+    image, _ = synthetic.render_helipad(size=(400, 400), centre=(200, 200), radius=150)
+    ok, small_png = cv2.imencode(".png", image)
+    assert ok
+    boundary = b"----smalldecoy"
+    decoys = b"".join(
+        b"--" + boundary + b'\r\nContent-Disposition: form-data; name="decoy%d"\r\n\r\n' % i
+        + b"x" * 100 + b"\r\n"
+        for i in range(20)
+    )
+    file_part = (
+        b"--" + boundary + b'\r\nContent-Disposition: form-data; name="file"; '
+        b'filename="x.png"\r\nContent-Type: image/png\r\n\r\n' + small_png.tobytes() + b"\r\n"
+    )
+    body = decoys + file_part + b"--" + boundary + b"--\r\n"
+
+    response = client.post(
+        "/detect", content=body,
+        headers={"content-type": f"multipart/form-data; boundary={boundary.decode()}"},
+    )
+    assert response.status_code == 400, (
+        f"a request with fields outside the contract was accepted rather than rejected: {response.status_code}"
+    )
+
+
+def test_a_jpeg_header_declaring_a_huge_image_is_refused_before_decoding(client):
+    """The pre-decode pixel guard still applies end to end, through the HTTP layer."""
+    import cv2
+
+    ok, buffer = cv2.imencode(".jpg", synthetic.render_helipad(radius=40)[0])
+    assert ok
+    raw = bytearray(buffer.tobytes())
+    index = 2
+    while index + 9 < len(raw):
+        if raw[index] != 0xFF:
+            index += 1
+            continue
+        marker = raw[index + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            raw[index + 5 : index + 7] = (30000).to_bytes(2, "big")
+            raw[index + 7 : index + 9] = (30000).to_bytes(2, "big")
+            break
+        index += 2 + int.from_bytes(raw[index + 2 : index + 4], "big")
+    response = _post(client, bytes(raw), filename="upload.jpg", content_type="image/jpeg")
+    assert response.status_code == 400
+    assert "declares 30000 by 30000" in response.json()["detail"]
+
+
+class _EndlessRequest:
+    """A Request stand-in whose body stream never ends, one chunk per read."""
+
+    _CHUNK_BYTES = 64 * 1024
+
+    def __init__(self) -> None:
+        self.chunks_yielded = 0
+
+    async def stream(self):
+        while True:
+            self.chunks_yielded += 1
+            yield b"\x00" * self._CHUNK_BYTES
+
+
+def test_the_bounded_reader_stops_once_the_ceiling_is_crossed():
+    """Bounds memory even against an endless stream.
+
+    TestClient posting one large-but-finite body would not distinguish
+    'bounded reading' from 'happened to fit in memory anyway'. An endless
+    stream is what actually proves the reader stops itself rather than
+    reading everything and checking the length afterwards - the same gap
+    detect_image's header-declared-size guards close on the decode side, and
+    the gap this module's docstring records finding in Starlette's own
+    multipart parser, which has no such bound for file parts at all.
+    """
+    request = _EndlessRequest()
+    limit = DetectorSettings().max_upload_bytes
+
+    data = asyncio.run(_read_body_bounded(request, limit))
+
+    assert len(data) > limit, "must read past the ceiling so the caller can detect it"
+    assert len(data) < limit * 1.05, "must not read dramatically more than the ceiling"
+    assert request.chunks_yielded < 10_000, "must not keep reading an endless stream indefinitely"
+
+
+def test_openapi_still_documents_the_multipart_file_upload(client):
+    """Taking a raw Request instead of a declarative UploadFile parameter
+    (for SEC-1) means FastAPI no longer generates this automatically - without
+    openapi_extra, /openapi.json described POST /detect with no request body
+    at all, and /docs's "Try it out" had no field to attach a file to. The
+    actual contract did not change; only whether it was still discoverable.
+
+    Two rounds of a hand-copied schema each carried a claim of matching a
+    real UploadFile parameter that went stale as this repo's pinned FastAPI
+    changed what one actually generates - format: binary, then a missing
+    title. app.main._upload_file_request_body_schema now generates this from
+    a genuine throwaway UploadFile route instead of a maintained copy, which
+    is what these values are pinned against here - not "the schema we wrote
+    happens to equal itself," but the literal shape a version of FastAPI new
+    enough to be installed is known to produce. If a future FastAPI upgrade
+    changes that shape, this is the test that should fail, and would be
+    telling the truth when it does: the generator's output changed, which is
+    exactly the case a hand-copied schema could not detect on its own.
+    """
+    spec = client.get("/openapi.json").json()
+    request_body = spec["paths"]["/detect"]["post"]["requestBody"]
+    schema = request_body["content"]["multipart/form-data"]["schema"]
+    assert request_body["required"] is True
+    assert schema["required"] == ["file"]
+    assert schema["title"] == "Body_detect_detect_post"
+    assert schema["properties"]["file"] == {
+        "type": "string",
+        "contentMediaType": "application/octet-stream",
+        "title": "File",
+    }

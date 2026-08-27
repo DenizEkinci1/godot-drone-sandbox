@@ -278,7 +278,16 @@ scripts/fpv_panel.gd       panelin yerleşimi ve shader ayarları
 shaders/fpv_scanline.gdshader  scanline ve gürültü efekti
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır
+services/helipad-detector  helipad tespit servisi (bkz. aşağı)
 ```
+
+## İlgili servisler
+
+**Helipad tespit servisi** (`services/helipad-detector/`) — kırmızı-beyaz
+dairesel helipad işaretini klasik görüntü işleme ile tespit eden, bu Godot
+projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
+`/detect` uç noktasının sözleşmesi için bkz.
+[`services/helipad-detector/README.md`](services/helipad-detector/README.md).
 
 ## Bilinen sınırlar
 
