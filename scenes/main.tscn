@@ -5,6 +5,8 @@
 [ext_resource type="PackedScene" path="res://scenes/drone.tscn" id="3_drone"]
 [ext_resource type="Script" path="res://scripts/drone_hud.gd" id="4_hud"]
 [ext_resource type="PackedScene" path="res://scenes/fpv_panel.tscn" id="5_fpv_panel"]
+[ext_resource type="Script" path="res://scripts/helipad_detection_client.gd" id="6_detection_client"]
+[ext_resource type="Script" path="res://scripts/helipad_detection_overlay.gd" id="7_detection_overlay"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
 sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
@@ -377,3 +379,12 @@ theme_override_font_sizes/font_size = 16
 text = "controls"
 
 [node name="FpvPanel" parent="HUD" instance=ExtResource("5_fpv_panel")]
+
+[node name="HelipadDetectionClient" type="Node" parent="HUD"]
+script = ExtResource("6_detection_client")
+visibility_source_path = NodePath("../FpvPanel")
+
+[node name="HelipadDetectionOverlay" type="Control" parent="HUD"]
+script = ExtResource("7_detection_overlay")
+fpv_panel_path = NodePath("../FpvPanel")
+detection_client_path = NodePath("../HelipadDetectionClient")

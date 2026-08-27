@@ -205,6 +205,46 @@ bekler**. Maliyet çözünürlükle hızla büyür:
 Yani her karede çağırmayın; yüksek çözünürlükte tek bir çağrı birkaç kareyi
 bloklar. Otomatik kadans bu yolu kullanmaz — o encode'u worker'a verir.
 
+## Helipad tespiti (Godot → Python köprüsü)
+
+Rig'in yakaladığı kareler artık bir yere gidiyor: `HUD/HelipadDetectionClient`
+düğümü, rig'in en son karesini bir `Timer` ile düzenli aralıklarla alır ve
+gerçek bir `HTTPRequest` üzerinden yerel Python servisine (bkz. aşağıdaki
+"İlgili servisler") `multipart/form-data` olarak gönderir. `HUD/HelipadDetectionOverlay`
+düğümü dönen sonucu FPV panelinin üzerine çizer; servisin kendisi bu Godot
+projesinden bağımsız kalır, hiçbir dosyası değiştirilmez.
+
+| Parametre (`HelipadDetectionClient`) | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `service_base_url` | `http://127.0.0.1:8000` | Tespit servisinin adresi |
+| `poll_interval_seconds` | 0.3 | İki istek arası süre |
+| `request_timeout_seconds` | 1.5 | Bir isteğin zaman aşımına düşmeden önceki üst sınırı |
+| `polling_enabled` | açık | Kapalıyken Timer tamamen durur |
+| `visibility_source_path` | `HUD/FpvPanel` | Bu düğüm görünmezken polling de duraklar (dar pencerede panel kendini gizlediğinde gereksiz istek atılmaz) |
+
+| Parametre (`HelipadDetectionOverlay`) | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `fpv_panel_path` | `HUD/FpvPanel` | Kutunun konumlandığı panel |
+| `detection_client_path` | `HUD/HelipadDetectionClient` | Sonuçların dinlendiği düğüm |
+| `box_color` / `box_line_width` | kırmızımsı, 2.0 | Çizilen kutunun rengi ve kalınlığı |
+
+HUD'da görülebilecek üç durum:
+
+- **Tespit yok** — servis normal yanıt veriyor ama karede işaret yok: panel
+  bugünkünden farksız, hiçbir kutu veya etiket eklenmez.
+- **Tespit var** — servis `found: true` döndürdüğünde, işaretin gerçek
+  konumuna karşılık gelen bir kutu ve yanında `PİST TESPİT EDİLDİ %XX` yazan
+  bir etiket belirir (XX, servisin döndürdüğü güvenin yüzdesi).
+- **Sinyal yok** — servise bağlanılamadığında (kapalı, zaman aşımı, DNS/bağlantı
+  hatası) oyun çökmez; panelde `Sinyal yok` yazan bir durum etiketi belirir ve
+  servis tekrar erişilebilir olduğunda otomatik olarak kaybolur.
+
+Kutunun ekrandaki konumu, servisin döndürdüğü kutuyu `fpv_resolution` piksel
+uzayından panelin gerçekte gösterdiği alana ölçekler; `FpvPanel.panel_size` ile
+`FpvCameraRig.fpv_resolution` farklı en-boy oranındaysa (`Feed`'in
+`STRETCH_KEEP_ASPECT_CENTERED` modu nedeniyle oluşan) siyah kenarlıklar da hesaba
+katılır.
+
 ## Doğrulama
 
 Yedisi de gerçek Godot motorunu çalıştırır; beşi headless, ikisi gerçek bir
@@ -262,6 +302,24 @@ eskiyi düşürdüğü ve kare süresi bütçesinin tutturulduğu ölçülür:
 bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd
 ```
 
+Tespit köprüsünün saf mantığı: multipart gövde inşası, HTTPRequest hata
+kodlarının eşlenmesi, letterbox'a duyarlı koordinat dönüşümü, yüzde biçimi,
+tek-uçuşta-istek koruması ve görünürlüğe bağlı duraklama:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/helipad_detection_unit_test.gd
+```
+
+Tespit köprüsü, gerçek çalışan Python servisine karşı: servis alt süreç olarak
+başlatılır, drone gerçek bir isabet üretecek konuma uçurulur, kutunun gerçek
+pad konumuna yakın çizildiği doğrulanır, servis çalışırken öldürülür ve
+"Sinyal yok" ile çökmeden devam ettiği, sonra servis yeniden başlatılınca
+tespitin kendiliğinden döndüğü kanıtlanır:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd
+```
+
 ## Proje yapısı
 
 ```
@@ -275,6 +333,8 @@ scripts/drone_hud.gd       hız ve irtifa göstergesi
 scripts/session_controller.gd  yalnızca imleç politikası
 scripts/fpv_camera_rig.gd  onboard kamera, feed ve PNG yakalama tamponu
 scripts/fpv_panel.gd       panelin yerleşimi ve shader ayarları
+scripts/helipad_detection_client.gd   servise polling ve HTTP istemcisi
+scripts/helipad_detection_overlay.gd  kutu/etiket/"Sinyal yok" çizimi
 shaders/fpv_scanline.gdshader  scanline ve gürültü efekti
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır
@@ -294,8 +354,11 @@ projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
 - İrtifa göstergesi `y = 0` zemin düzlemine göredir; bir binanın üzerindeyken
   binanın çatısına olan yüksekliği değil, zemine olan yüksekliği gösterir.
 - Ses, hasar modeli ve menü yoktur; kapsam dışı bırakılmıştır.
-- Yakalanan kareler yalnızca bellekte durur. Diske yazma ve dışarı gönderme bu
-  fazın kapsamı dışındadır; altyapı hazır, taşıma katmanı yoktur.
+- Yakalanan kareler diske hiç yazılmaz; yalnızca bellekte tutulur ve tespit
+  servisine gönderilirken doğrudan istek gövdesine kopyalanır. Servisin adresi
+  çalışma zamanında değiştirilemez (yalnızca `@export` varsayılanı), ve
+  geçmiş tespitler hiçbir yerde loglanmaz veya saklanmaz — yalnızca en son
+  sonuç gösterilir.
 - Yakalama, motorun görüntüyü geri okuyabilmesini gerektirir. Headless
   çalıştırmada `capture_now()` boş tampon döndürüp bir kez uyarır ve otomatik
   kadans durur; bu bir hata değil, kasıtlı davranıştır. Yetenek varsayımla değil,
