@@ -18,3 +18,8 @@ services/helipad-detector/.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# YOLO model weights downloaded at runtime by the ultralytics library - never
+# committed, matching the classical backend's own "no binary artifacts in
+# source control" convention.
+services/helipad-detector/*.pt

@@ -114,12 +114,16 @@ branch on why the request failed rather than only that it did.
 
 ## Tunables
 
-Every detection parameter lives on one dataclass, `DetectorSettings` in
-`app/detector.py`, and the endpoint uses its defaults with no overrides. There
-is no configuration file or environment variable for these; changing one
-means changing the default in code, which is deliberate - a detector whose
-behaviour can silently drift per deployment is harder to reason about than
-one whose behaviour is pinned in source and covered by tests.
+Every classical-backend detection parameter lives on one dataclass,
+`DetectorSettings` in `app/detector.py`, and the endpoint uses its defaults
+with no overrides. There is no configuration file or environment variable for
+these; changing one means changing the default in code, which is deliberate -
+a detector whose behaviour can silently drift per deployment is harder to
+reason about than one whose behaviour is pinned in source and covered by
+tests. (`DETECTOR_BACKEND` and the YOLO-specific settings below are a
+different kind of setting entirely - which detection engine runs, not how it
+scores what it sees - and are deliberately environment-variable-driven; see
+"Detection backends" below.)
 
 | Tunable | Default | Governs |
 | --- | --- | --- |
@@ -144,6 +148,174 @@ rejected - is in the comments beside each field in `app/detector.py` and in
 `tests/test_detector.py`'s `TestTunablesGovernTheOutcome`, which pins that
 every one of them actually changes the outcome it claims to.
 
+## Detection backends
+
+`/detect` can run on either of two backends, chosen by `DETECTOR_BACKEND`
+once when the process starts - never per request, and never without a
+restart. The default, and the only backend that existed before this feature,
+is `classical`.
+
+| Value | Behaviour |
+| --- | --- |
+| `classical` (default, or unset) | The OpenCV pipeline above. Unchanged by this feature: same response shape, same tuning, same tests. |
+| `yolo` | Real [YOLOv8](https://docs.ultralytics.com/models/yolov8/) inference via the `ultralytics` package. |
+
+```bash
+# Classical (default) - no environment variable needed.
+bash tools/venv.sh uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# YOLO, with the stock pretrained model - auto-downloaded and cached by
+# ultralytics on first use.
+DETECTOR_BACKEND=yolo bash tools/venv.sh uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+If `DETECTOR_BACKEND=yolo` is set, the model is loaded once, eagerly, before
+the process ever accepts a connection - a missing weights file, a corrupt
+checkpoint, or a failed download makes the whole process refuse to start,
+with the reason on stderr, rather than serving requests until the first one
+happens to fail. Switching back to `classical` needs nothing but unsetting
+the variable and restarting; nothing about the classical path is touched by
+this feature at all.
+
+### YOLO settings
+
+| Environment variable | Default | Governs |
+| --- | --- | --- |
+| `YOLO_MODEL_PATH` | `yolov8n.pt` | A bare `ultralytics` model name (auto-downloaded) or a path to a local/fine-tuned `.pt` weights file - this is how you point the service at a model produced by the fine-tuning guide below. |
+| `YOLO_CONFIDENCE_THRESHOLD` | `0.25` | Matches `ultralytics`' own documented default; a candidate box below this confidence is discarded by the model itself, before this service ever sees it. |
+| `YOLO_TARGET_CLASS_NAME` | `helipad` | Which class name in the model's own class list is summarized into the response's `found`/`box`/`confidence` fields (see below). The stock pretrained model has no such class, so `found` is always `false` until a model trained with that class is configured. |
+
+### Response shape: additive, backward compatible
+
+The classical backend's response is exactly what it always was -
+`{"found", "box", "confidence"}`, nothing more, still enforced by
+`tests/test_api.py`'s closed-three-field-contract test. The YOLO backend adds
+one field, only ever present for that backend:
+
+```json
+{
+  "found": false,
+  "box": null,
+  "confidence": 0.0,
+  "detections": [
+    { "class_name": "bus", "confidence": 0.8729, "box": { "x": 23, "y": 231, "width": 782, "height": 526 } },
+    { "class_name": "person", "confidence": 0.8653, "box": { "x": 48, "y": 399, "width": 197, "height": 504 } }
+  ]
+}
+```
+
+This is the actual response the stock model gives on `bus.jpg` (the sample
+image `ultralytics` ships with, also used by `tests/test_yolo_detector.py`
+and `tests/e2e_backend_switch.py`) - a real bus and real people, genuinely
+detected, with no helipad-specific training at all. `found`/`box`/`confidence`
+still mean exactly what they meant before: "was the one thing this service
+cares about (`YOLO_TARGET_CLASS_NAME`) found, and where". `detections` is
+additive and new: every object the model found, regardless of whether it
+matches the target class - which is what makes a stock model immediately
+useful for general-purpose object detection (vehicles, people, and whatever
+else its 80 COCO classes cover) before any fine-tuning happens.
+
+### Lisans notu (AGPL-3.0)
+
+`ultralytics` (and the YOLOv8 weights it distributes) is licensed under
+[AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE), not
+the permissive licenses the rest of this service's dependencies use. AGPL-3.0
+has a network-use clause: if this service is run so that other people can
+interact with it over a network, the AGPL's source-availability obligations
+can apply to the service as a whole, not only to `ultralytics` itself. This
+was flagged and knowingly accepted for this project's current local/personal
+use during discovery for this feature; anyone deploying this service more
+broadly - especially publicly, or as part of a commercial product - should
+review AGPL-3.0's terms themselves, or look at
+[Ultralytics' Enterprise license](https://www.ultralytics.com/license) as the
+commercial alternative. This is not legal advice, only a pointer to where the
+decision lives.
+
+## Fine-tuning a custom helipad model
+
+The stock pretrained model (above) has never seen a helipad; `YOLO_TARGET_CLASS_NAME=helipad`
+against it will always report `found: false`. This section is a real,
+followable path to a model that can say `found: true` - it does not ship a
+trained model itself, only the steps to produce one.
+
+### 1. Collect and label images
+
+You need real (or realistic) images of the helipad marker, photographed or
+rendered from a range of distances, angles, and lighting - the wider the
+range, the better the model generalizes beyond your exact examples. Godot's
+own `tests/render_probe.gd` and `tests/fpv_render_probe.gd` in the sibling
+project already show one way to capture real rendered frames from this
+project's own helipad if you want a starting set with zero photography.
+
+Label each image with a bounding box around the marker using any tool that
+exports the [YOLO label
+format](https://docs.ultralytics.com/datasets/detect/) - one `.txt` file per
+image, one line per box: `<class_id> <x_center> <y_center> <width> <height>`,
+all four coordinates normalized to `0..1` of the image size.
+[LabelImg](https://github.com/HumanSignal/labelImg) and
+[CVAT](https://www.cvat.ai/) both export this format directly.
+
+### 2. Lay out the dataset
+
+Ultralytics expects a specific directory shape and a `data.yaml` describing
+it:
+
+```
+helipad_dataset/
+├── data.yaml
+├── images/
+│   ├── train/   # most of your labeled images
+│   └── val/     # a held-out slice, not used for training itself
+└── labels/
+    ├── train/   # one <name>.txt per image in images/train/, same filename
+    └── val/     # one <name>.txt per image in images/val/, same filename
+```
+
+```yaml
+# helipad_dataset/data.yaml
+path: helipad_dataset
+train: images/train
+val: images/val
+names:
+  0: helipad
+```
+
+`names` must include `helipad` (or whatever value you plan to set
+`YOLO_TARGET_CLASS_NAME` to) at whatever index your label files use as
+`<class_id>` - index `0` above, matching a single-class dataset.
+
+### 3. Train
+
+```bash
+bash tools/venv.sh yolo detect train \
+  model=yolov8n.pt \
+  data=helipad_dataset/data.yaml \
+  epochs=100 \
+  imgsz=640
+```
+
+`ultralytics` installs a `yolo` command-line tool alongside the Python
+package; `model=yolov8n.pt` starts from the same stock weights this service
+uses by default rather than training from scratch, which needs far less data
+and time to reach a useful result. This writes a `runs/detect/train/`
+directory containing `weights/best.pt` - the fine-tuned checkpoint - along
+with training curves and validation images you can inspect to judge whether
+it is ready.
+
+### 4. Point the service at it
+
+```bash
+YOLO_MODEL_PATH=/absolute/path/to/runs/detect/train/weights/best.pt \
+DETECTOR_BACKEND=yolo \
+bash tools/venv.sh uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+If `helipad` is the only class in your dataset, `YOLO_TARGET_CLASS_NAME`
+does not need to change from its default. `/detect` will now report
+`found: true` with a real box and confidence whenever the fine-tuned model
+recognizes the marker - and `detections` will only ever contain that one
+class, since a single-class dataset produces a single-class model.
+
 ## Checks
 
 Each command below is what the delivery's own validation plan runs; running
@@ -154,8 +326,15 @@ them yourself reproduces the same proof.
 # truth and on the committed real Godot renders.
 bash tools/venv.sh python -m pytest -q tests/test_detector.py
 
-# Contract gate: the HTTP layer, driven in-process through the ASGI app.
+# Contract gate: the HTTP layer, driven in-process through the ASGI app,
+# including the YOLO-backend dispatch tests (which reload the app module
+# with DETECTOR_BACKEND set, then reload it back afterward).
 bash tools/venv.sh python -m pytest -q tests/test_api.py
+
+# YOLO backend unit gate: real (fast) inference against the ultralytics
+# package's own bundled sample image, settings validation, model-load
+# failure handling.
+bash tools/venv.sh python -m pytest -q tests/test_yolo_detector.py
 
 # Everything together.
 bash tools/venv.sh python -m pytest -q
@@ -165,6 +344,13 @@ bash tools/venv.sh python -m pytest -q
 # pytest - it starts and stops an actual OS process. Writes
 # test-output/E2E1.json.
 bash tools/venv.sh python tests/e2e_live_service.py
+
+# End-to-end backend switch: the service started twice as real subprocesses
+# - once classical, once yolo - proving the classical path is byte-for-byte
+# unchanged, the yolo path returns real detections on a real photo, and a
+# misconfigured yolo backend fails the process to start rather than serving
+# requests. Also writes test-output/E2E1.json.
+bash tools/venv.sh python tests/e2e_backend_switch.py
 
 # Regression on the Godot project this service lives beside (run from the
 # repository root, not from services/helipad-detector/).

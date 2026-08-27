@@ -39,9 +39,20 @@ carrying fields outside the contract was silently accepted rather than
 rejected (fixed by constraining the parser to the contract it actually
 serves). Each is documented at its own site below with what was measured,
 not only what was concluded.
+
+None of the above depends on which detection backend answers a request. This
+module also selects between two: the classical pipeline in app.detector (the
+only one that existed before this addition) and a real YOLOv8 model in
+app.yolo_detector, chosen once at import time by the DETECTOR_BACKEND
+environment variable and never per request. Both raise the identical
+ImageDecodeError for the identical reasons, so everything above - the body
+bound, the multipart contract, the content-type check - applies unchanged to
+either.
 """
 
 from __future__ import annotations
+
+import os
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi import UploadFile as FastAPIUploadFile
@@ -51,8 +62,50 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.detector import DetectorSettings, ImageDecodeError, detect_helipad
+from app.yolo_detector import YoloDetectorSettings, detect_objects, load_model
 
 SETTINGS = DetectorSettings()
+
+#: Selects which detection backend serves every request. Read once at import
+#: time, not per request: switching backends is a configuration-and-restart
+#: action, matching the discovery decision that this is a process-level
+#: choice, never something a caller can influence per call. Any value other
+#: than "yolo" (including unset) keeps this service's original, only
+#: behavior - classical mode is not new code, it is the absence of a branch.
+_DETECTOR_BACKEND = os.environ.get("DETECTOR_BACKEND", "classical").strip().lower()
+
+def _yolo_settings_from_environment() -> YoloDetectorSettings:
+    """Builds YoloDetectorSettings from optional environment overrides.
+
+    Every field falls back to YoloDetectorSettings' own default when its
+    variable is unset, so DETECTOR_BACKEND=yolo alone is enough to run the
+    stock pretrained model with no further configuration. YOLO_MODEL_PATH is
+    what makes the README's fine-tuning guide actually usable end to end:
+    without a way to point the running service at a fine-tuned .pt file, that
+    guide would produce a model nothing in this service could ever load.
+    """
+    kwargs: dict[str, object] = {}
+    if "YOLO_MODEL_PATH" in os.environ:
+        kwargs["model_path"] = os.environ["YOLO_MODEL_PATH"]
+    if "YOLO_CONFIDENCE_THRESHOLD" in os.environ:
+        kwargs["confidence_threshold"] = float(os.environ["YOLO_CONFIDENCE_THRESHOLD"])
+    if "YOLO_TARGET_CLASS_NAME" in os.environ:
+        kwargs["target_class_name"] = os.environ["YOLO_TARGET_CLASS_NAME"]
+    return YoloDetectorSettings(**kwargs)
+
+
+_YOLO_SETTINGS: YoloDetectorSettings | None = None
+if _DETECTOR_BACKEND == "yolo":
+    _YOLO_SETTINGS = _yolo_settings_from_environment()
+    # Loaded eagerly at import time, not lazily on the first request: a
+    # misconfigured model_path (missing file, corrupt weights, a failed
+    # auto-download) must fail this service closed at startup - the whole
+    # process refuses to come up - rather than serving classical-looking 200s
+    # until whichever request happens to be first, which would then fail in a
+    # way an operator has to reproduce instead of seeing immediately in the
+    # startup log. load_model's own ModelLoadError propagates uncaught here on
+    # purpose.
+    load_model(_YOLO_SETTINGS)
 
 _ACCEPTED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/jpg"}
 #: A client that does not know or will not declare a type sends this, or
@@ -94,20 +147,38 @@ class BoxResponse(BaseModel):
     height: int
 
 
-class DetectResponse(BaseModel):
-    """The agreed response contract: found, box, confidence - nothing more.
+class DetectionItem(BaseModel):
+    """One YOLO-backend detection: whatever class name the model reports."""
 
-    Detection.as_dict() also carries box_is_red_core, built in STEP-1 for a
-    caller that needs to know whether a box is exact or clipped to the red
-    core. It is deliberately not surfaced here: the approved STEP-2 contract
-    is this closed three-field shape, and adding a field is a surface change
-    that was never authorized. Exposing it later is a decision for whoever
-    owns that authorization, not a side effect of reusing as_dict() wholesale.
+    class_name: str
+    confidence: float
+    box: BoxResponse
+
+
+class DetectResponse(BaseModel):
+    """found, box, confidence are the original, closed three-field contract;
+    detections is this task's one additive field.
+
+    Detection.as_dict() (classical backend) also carries box_is_red_core,
+    built in STEP-1 for a caller that needs to know whether a box is exact or
+    clipped to the red core. It is deliberately not surfaced here: the
+    approved STEP-2 contract was this closed three-field shape, and adding a
+    field is a surface change that was never authorized for that backend.
+
+    detections is different: it is authorized, additive schema for the YOLO
+    backend specifically, populated with every object the model found (not
+    only the configured target class) so a stock pretrained model is useful
+    for general detection immediately. It stays unset (None) for the
+    classical backend, so that backend's wire shape - and every existing
+    consumer of it, including the stage-4 Godot detection bridge, which reads
+    only found/box/confidence and ignores fields it does not recognize - is
+    byte-for-byte unchanged from before this task.
     """
 
     found: bool
     box: BoxResponse | None
     confidence: float
+    detections: list[DetectionItem] | None = None
 
 
 async def _read_body_bounded(request: Request, limit: int) -> bytes:
@@ -268,7 +339,20 @@ def _upload_file_request_body_schema() -> dict:
 _DETECT_REQUEST_BODY_SCHEMA = _upload_file_request_body_schema()
 
 
-@app.post("/detect", response_model=DetectResponse, openapi_extra={"requestBody": _DETECT_REQUEST_BODY_SCHEMA})
+@app.post(
+    "/detect",
+    response_model=DetectResponse,
+    # exclude_unset, not exclude_none: box is legitimately null on a miss and
+    # must stay a present key with that value, but detections must be an
+    # absent key (not a present null) for the classical backend. The
+    # difference is in how the field is constructed below: box is always
+    # explicitly passed (None or not), so exclude_unset never touches it;
+    # detections is only ever passed when the yolo backend actually produced
+    # one, so it falls back to its own default and reads as "unset" - and
+    # therefore omitted - for every classical-backend response.
+    response_model_exclude_unset=True,
+    openapi_extra={"requestBody": _DETECT_REQUEST_BODY_SCHEMA},
+)
 async def detect(request: Request) -> DetectResponse:
     # read_ceiling is a coarse memory-safety bound on the raw body, not the
     # precise accept/reject line: the framing around the file (boundary
@@ -312,11 +396,43 @@ async def detect(request: Request) -> DetectResponse:
     # decide the file's fate.
     data = await upload.read()
 
+    # Both backends raise the identical ImageDecodeError for the identical
+    # reason: detect_objects (app.yolo_detector) calls the same decode_image
+    # this classical call does, so every existing rejection reason (empty,
+    # oversized, undecodable, header-declared oversize, pixel ceiling) is
+    # unchanged and identical regardless of which backend is selected.
     try:
-        detection = detect_helipad(data, SETTINGS)
+        if _YOLO_SETTINGS is not None:
+            detection = detect_objects(data, _YOLO_SETTINGS)
+        else:
+            detection = detect_helipad(data, SETTINGS)
     except ImageDecodeError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     payload = detection.as_dict()
     box = BoxResponse(**payload["box"]) if payload["box"] is not None else None
-    return DetectResponse(found=payload["found"], box=box, confidence=payload["confidence"])
+    # "detections" is only ever a key in the yolo backend's as_dict() output;
+    # the classical Detection.as_dict() has no such key, so this stays None -
+    # and therefore absent from the response - for that backend exactly as it
+    # was before this task.
+    detections = (
+        [
+            DetectionItem(
+                class_name=item["class_name"],
+                confidence=item["confidence"],
+                box=BoxResponse(**item["box"]),
+            )
+            for item in payload["detections"]
+        ]
+        if "detections" in payload
+        else None
+    )
+    # detections is passed only when the yolo backend actually produced one -
+    # never as an explicit None - so response_model_exclude_unset above sees
+    # it as never set, and omits the key entirely, for the classical backend.
+    response_fields: dict[str, object] = {
+        "found": payload["found"], "box": box, "confidence": payload["confidence"],
+    }
+    if detections is not None:
+        response_fields["detections"] = detections
+    return DetectResponse(**response_fields)

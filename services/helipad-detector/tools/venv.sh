@@ -30,7 +30,7 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
 	needs_build="the environment does not exist"
 elif [[ "$want_stamp" != "$have_stamp" ]]; then
 	needs_build="requirements.txt changed since the environment was built"
-elif ! "$VENV_DIR/bin/python" -c "import cv2, fastapi, uvicorn, pytest, httpx; cv2.__version__; fastapi.__version__" >/dev/null 2>&1; then
+elif ! "$VENV_DIR/bin/python" -c "import cv2, fastapi, uvicorn, pytest, httpx, ultralytics; cv2.__version__; fastapi.__version__" >/dev/null 2>&1; then
 	needs_build="the environment is missing packages, so a previous install did not finish"
 fi
 

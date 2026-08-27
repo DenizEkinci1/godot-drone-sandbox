@@ -38,12 +38,19 @@ def test_a_real_marker_matches_the_detector_called_directly(client):
 
 
 def test_the_response_is_the_closed_three_field_contract(client):
-    """box_is_red_core stays internal to the detector.
+    """box_is_red_core stays internal to the detector; detections stays out
+    of the classical backend's response entirely, which this test's own
+    default DETECTOR_BACKEND (unset -> classical) exercises.
 
-    Detection.as_dict() carries a fourth field; the approved STEP-2 contract
-    is {found, box, confidence} only, and surfacing a new field is a shape
-    change nobody has authorized. If this breaks, the contract changed and
-    needs its own sign-off, not a silent pass-through of as_dict().
+    Detection.as_dict() carries a fourth field (box_is_red_core); the
+    approved STEP-2 contract is {found, box, confidence} only for this
+    backend, and surfacing a new field is a shape change nobody has
+    authorized for it. The YOLO backend's own additive "detections" field
+    (see the yolo-dispatch tests further down this file) is a separate,
+    authorized exception that only ever applies when that other backend is
+    selected - it must never leak into a classical response. If this breaks,
+    the contract changed and needs its own sign-off, not a silent
+    pass-through of as_dict().
     """
     payload = synthetic.encode_png(synthetic.render_helipad()[0])
     response = _post(client, payload)
@@ -423,3 +430,109 @@ def test_openapi_still_documents_the_multipart_file_upload(client):
         "contentMediaType": "application/octet-stream",
         "title": "File",
     }
+
+
+# --- Backend dispatch: DETECTOR_BACKEND, the additive detections field, and
+# the fail-fast startup guarantee. main.py reads its backend once at import
+# time, so exercising a different backend in-process means reloading the
+# module with the environment variable already set - the same reload
+# mechanism Python itself provides for exactly this, not a workaround. The
+# live, real-subprocess proof of an actual restart-driven switch is
+# tests/e2e_backend_switch.py; these tests cover the in-process dispatch and
+# response-shape logic at unit speed.
+
+
+@pytest.fixture()
+def yolo_app_module(monkeypatch):
+    """Reloads app.main with DETECTOR_BACKEND=yolo, then reloads it back to
+    the default afterward so later tests in this file see classical mode
+    again regardless of test order."""
+    import importlib
+
+    import app.main as main_module
+
+    monkeypatch.setenv("DETECTOR_BACKEND", "yolo")
+    reloaded = importlib.reload(main_module)
+    try:
+        yield reloaded
+    finally:
+        monkeypatch.delenv("DETECTOR_BACKEND", raising=False)
+        importlib.reload(main_module)
+
+
+def test_yolo_backend_is_not_active_by_default(client):
+    from app.main import _YOLO_SETTINGS
+
+    assert _YOLO_SETTINGS is None
+
+
+def test_yolo_mode_response_carries_a_populated_detections_field(yolo_app_module):
+    from fastapi.testclient import TestClient
+
+    import ultralytics
+    import os as os_module
+
+    bus_path = os_module.path.join(
+        os_module.path.dirname(ultralytics.__file__), "assets", "bus.jpg"
+    )
+    with open(bus_path, "rb") as handle:
+        payload = handle.read()
+
+    client = TestClient(yolo_app_module.app)
+    response = _post(client, payload, filename="bus.jpg", content_type="image/jpeg")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "detections" in body
+    assert len(body["detections"]) > 0
+    class_names = {item["class_name"] for item in body["detections"]}
+    assert "bus" in class_names
+    assert "person" in class_names
+    # The default target_class_name is "helipad", which the stock model has
+    # never seen - found must stay false even though detections is populated.
+    assert body["found"] is False
+    assert body["box"] is None
+
+
+def test_yolo_mode_still_rejects_malformed_uploads_the_same_way(yolo_app_module):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(yolo_app_module.app)
+    response = _post(client, b"", filename="empty.png")
+    assert response.status_code == 400
+    assert "empty" in response.json()["detail"]
+
+
+def test_a_misconfigured_yolo_model_path_fails_the_app_to_construct(monkeypatch):
+    import importlib
+
+    import app.main as main_module
+
+    monkeypatch.setenv("DETECTOR_BACKEND", "yolo")
+    monkeypatch.setenv("YOLO_MODEL_PATH", "/nonexistent/path/model.pt")
+    try:
+        with pytest.raises(Exception, match="nonexistent"):
+            importlib.reload(main_module)
+    finally:
+        monkeypatch.delenv("DETECTOR_BACKEND", raising=False)
+        monkeypatch.delenv("YOLO_MODEL_PATH", raising=False)
+        importlib.reload(main_module)
+
+
+def test_yolo_settings_environment_overrides_reach_the_running_app(monkeypatch):
+    import importlib
+
+    import app.main as main_module
+
+    monkeypatch.setenv("DETECTOR_BACKEND", "yolo")
+    monkeypatch.setenv("YOLO_TARGET_CLASS_NAME", "bus")
+    monkeypatch.setenv("YOLO_CONFIDENCE_THRESHOLD", "0.6")
+    try:
+        reloaded = importlib.reload(main_module)
+        assert reloaded._YOLO_SETTINGS.target_class_name == "bus"
+        assert reloaded._YOLO_SETTINGS.confidence_threshold == 0.6
+    finally:
+        monkeypatch.delenv("DETECTOR_BACKEND", raising=False)
+        monkeypatch.delenv("YOLO_TARGET_CLASS_NAME", raising=False)
+        monkeypatch.delenv("YOLO_CONFIDENCE_THRESHOLD", raising=False)
+        importlib.reload(main_module)

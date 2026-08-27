@@ -7,6 +7,11 @@ python-multipart==0.0.32
 opencv-python-headless==5.0.0.93
 numpy==2.5.2
 
+# YOLOv8 detection backend (DETECTOR_BACKEND=yolo). AGPL-3.0 licensed - see
+# the "Lisans notu" section in README.md before deploying this service
+# anywhere other than local/personal use.
+ultralytics==8.4.131
+
 # Test and proof dependencies.
 pytest==9.1.1
 httpx==0.28.1
