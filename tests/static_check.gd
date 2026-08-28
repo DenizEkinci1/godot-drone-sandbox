@@ -24,6 +24,7 @@ const REQUIRED_ACTIONS: Dictionary = {
 	"boost": KEY_SHIFT,
 	"reset_drone": KEY_R,
 	"release_cursor": KEY_ESCAPE,
+	"toggle_settings": KEY_TAB,
 }
 
 

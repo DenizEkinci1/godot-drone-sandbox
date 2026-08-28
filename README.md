@@ -37,6 +37,7 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot bash tools/godot.sh --pat
 | `Shift` | Hız tavanını `boost_multiplier` kadar yükseltir |
 | `R` | Drone'u helipad üzerindeki başlangıç noktasına döndürür |
 | `Esc` | İmleci serbest bırakır; ekrana tıklayınca tekrar yakalanır |
+| `Tab` | Ayarlar menüsünü açar/kapatır; oyun durmaz |
 
 Tuşlar `project.godot` içinde InputMap eylemi olarak tanımlıdır ve
 `physical_keycode` kullanır: W/A/S/D, QWERTY olmayan düzenlerde de aynı fiziksel
@@ -94,6 +95,19 @@ uygulanır ve kamera doğru yere geçer.
 | `scanline_strength` | 0.14 | Çizgilerin koyultma miktarı |
 | `scanline_density` | 90 | Panel yüksekliğine düşen çizgi sayısı |
 | `noise_strength` | 0.05 | Gürültünün genliği |
+| `signal_link_path` | — | Bozulmayı süren `FpvSignalLink`; boşsa feed hep temiz |
+| `loss_noise_strength` | 0.55 | Sinyal sıfırken eklenen gren |
+| `loss_tear_strength` | 0.06 | Yırtılan bandın yanal kayması (UV birimi) |
+| `loss_tear_speed` | 1.7 | Bandın aşağı kayma hızı (ekran/saniye) |
+| `loss_tear_width` | 0.09 | Bandın yüksekliği (görüntünün oranı) |
+| `loss_desaturation` | 0.8 | Sinyal sıfırken renkten arınma |
+| `loss_dim` | 0.25 | Sinyal sıfırken kalan parlaklık |
+
+`loss_*` değerlerinin tamamı shader içinde `(1 - signal_quality)` ile çarpılır,
+yani sinyal tamken hepsi tam olarak devre dışıdır: bu durumda shader, bu görev
+öncesindeki hâliyle **piksel piksel aynı** görüntüyü üretir. Bu garanti
+`tests/final_polish_scenario.gd` tarafından, iki shader aynı karede yan yana
+render edilerek doğrulanır (57600 pikselin 0'ı farklı).
 
 ## Uçuş modeli
 
@@ -134,9 +148,13 @@ panel bu dokuyu gösterir.
 Kamera `VisualPivot`'a bağlıdır: drone öne yattığında görüntü de yatar, yana
 kaydığında yan yatar. Gimbal stabilizasyonu yoktur, FPV karakteri kasıtlıdır.
 
-Panelde hafif bir scanline ve gürültü shader'ı çalışır. Kapatmak veya şiddetini
-değiştirmek için Inspector'daki `FpvPanel` export'larını kullanın; kapatıldığında
-shader bağlı kalır, yalnızca uniform'ları sıfırlanır.
+Panelde iki katman çalışır: hafif bir scanline/gürültü shader'ı (kozmetik) ve
+onun üzerine binen sinyal bozulması (oynanış durumu). Kozmetik katmanı
+`effect_enabled` ile kapatabilirsiniz; kapatıldığında shader bağlı kalır,
+yalnızca uniform'ları sıfırlanır. Sinyal bozulmasının ayrı bir açma/kapama
+anahtarı **yoktur** — kasıtlı olarak, çünkü aynı durumu tespit kapısı da
+okuyor: panele özel bir geçersiz kılma, görüntünün temiz görünüp tespitin ölü
+olduğu bir çelişki üretirdi.
 
 ### Kare yakalama
 
@@ -245,12 +263,86 @@ uzayından panelin gerçekte gösterdiği alana ölçekler; `FpvPanel.panel_size
 `STRETCH_KEEP_ASPECT_CENTERED` modu nedeniyle oluşan) siyah kenarlıklar da hesaba
 katılır.
 
+## Sinyal kaybı, ayarlar ve tespit geçmişi
+
+Bu üç özellik birlikte tek bir hikâye anlatır: downlink'in durumu hem görüntüyü
+hem tespiti aynı anda yönetir.
+
+### Sinyal kalitesi (`FpvSignalLink`)
+
+Bağlantı kalitesini hesaplayan **tek** yer burasıdır; hem panelin shader'ı hem
+tespit istemcisinin yoklama kapısı bu değeri okur, dolayısıyla ekrandaki
+görüntüyle HUD'un söylediği şey birbiriyle çelişemez.
+
+Kalite iki bağımsız nedenden gelir ve kötü olan kazanır:
+
+- **Mesafe.** Helipad'e `clean_distance` kadar uzağa dek kusursuz, oradan
+  `lost_distance`'a kadar doğrusal olarak sıfıra iner. Rampa monotondur:
+  uzaklaşmak görüntüyü asla temizlemez.
+- **Rastgele kesintiler.** Mesafeden bağımsız, kısa süreli tam kayıplar.
+
+| Parametre | Varsayılan | Etkisi |
+| --- | --- | --- |
+| `station_path` | `../Helipad` | Mesafenin ölçüldüğü yer istasyonu |
+| `clean_distance` | 100 m | Bu mesafeye kadar bağlantı kusursuz |
+| `lost_distance` | 180 m | Bu mesafede bağlantı tamamen kopar |
+| `blackout_quality_threshold` | 0.05 | Bu kalitenin altı "bağlantı yok" sayılır |
+| `blackout_recovery_margin` | 0.05 | Geri dönüş için gereken ek kalite (histerezis) |
+| `dropouts_enabled` | açık | Rastgele kesintileri açar/kapatır |
+| `dropout_min_gap_seconds` | 8 | İki kesinti arasındaki en kısa süre |
+| `dropout_max_gap_seconds` | 20 | En uzun süre |
+| `dropout_min_seconds` | 0.25 | Bir kesintinin en kısa süresi |
+| `dropout_max_seconds` | 0.7 | En uzun süresi |
+| `dropout_seed` | 0 | 0 rastgeleler; başka bir değer tekrarlanabilir kılar |
+
+Histerezis yalnızca **mesafeye** uygulanır. Mesafe sürekli bir büyüklüktür ve
+üzerinde asılı kalınabilir, bu yüzden bir bant gerekir; kesinti ise başlayıp
+biten kesikli bir olaydır, ve bitişini de marja tabi tutmak yarım saniyelik bir
+parazitin bağlantıyı kalıcı olarak koparmasına yol açardı.
+
+Bağlantı koptuğunda tespit yoklaması durur, uçuştaki istek iptal edilir ve
+HUD'da mevcut **"Sinyal yok"** durumu görünür — yani ölü bir görüntünün üzerinde
+eski bir tespit kutusu asılı kalmaz.
+
+### Ayarlar menüsü (`Tab`)
+
+`Tab` menüyü açar, oyun **durmaz** — değişikliğin etkisini canlı görebilmeniz
+için. İmleç açılışta serbest bırakılır, kapanışta yeniden yakalanır.
+
+| Ayar | Aralık | Uygulanır |
+| --- | --- | --- |
+| Tespit aralığı | 50 ms – 1 s | `HelipadDetectionClient.poll_interval_seconds` ve çalışan Timer'a |
+| FPV çözünürlüğü | 160×90, 320×180, 640×360 | `FpvCameraRig.fpv_resolution`'a |
+
+Değişiklikler **anında** uygulanır ve aynı anda kaydedilir; uygulamak ile
+kaydetmek tek bir çağrıdır, böylece ikisi birbirinden ayrı düşemez. Dosya
+`user://settings.cfg` altındadır (macOS'ta
+`~/Library/Application Support/Godot/app_userdata/Drone Flight Sandbox/`).
+Dosya yoksa varsayılanlar kullanılır; bozuk, okunamaz veya hasmane bir dosyada
+her değer aralığına kırpılır, kırpılamayan varsayılana döner ve oyun çökmez.
+
+Çözünürlük değişince panelin **ekrandaki boyutu sabit kalır**; değişen yalnızca
+feed'in netliği ve maliyetidir. Panel farkı `STRETCH_KEEP_ASPECT_CENTERED` ile
+ölçekler.
+
+### Tespit geçmişi paneli
+
+Sağ üstte, FPV panelinin altında. Kayıt birimi **epizottur**, yoklama değil:
+kesintisiz bir tespit tek bir satırdır, hedef kaybolup yeniden bulununca yeni
+satır açılır. Saniyede üç yoklamayla her sonucu ayrı kaydetmek listeyi tek bir
+helipad'in kopyalarıyla doldurur ve sınırsız büyürdü — ki bu da dördüncü
+gerekliliğin yasakladığı bellek sızıntısının ta kendisi olurdu.
+
+Her satır görev-başlangıcına göre zaman damgası, hedef adı ve epizot boyunca
+görülen **en yüksek** güveni taşır. Bağlantı kopması da bir epizodu kapatır.
+Liste `capacity` (varsayılan 50) kaydında sabitlenir; dolduğunda en eski düşer.
+
 ## Doğrulama
 
-Yedisi de gerçek Godot motorunu çalıştırır; beşi headless, ikisi gerçek bir
+Onu da gerçek Godot motorunu çalıştırır; altısı headless, dördü gerçek bir
 pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
 
-Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, dokuz eylemin
+Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **on** eylemin
 her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir, tabloda
 yazan tuşun bağlı kalması yeterlidir):
 
@@ -320,6 +412,41 @@ tespitin kendiliğinden döndüğü kanıtlanır:
 bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd
 ```
 
+
+Bu görevin eklediği otoriteler: sinyal kalitesi rampası ve kesinti kapısı,
+ayarların kırpılması/kalıcılığı/canlı uygulanması, tespit geçmişinin epizot
+kuralı ve halka sınırı, ve bunların `scenes/main.tscn` içindeki gerçek bağlantısı:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/final_polish_unit_test.gd
+```
+
+Gerçek pencerede: shader'ın tam sinyalde görev öncesiyle piksel piksel aynı
+olduğu, sıfır sinyalde dört bozulma teriminin her birinin ayrı ayrı çalıştığı,
+dört özelliğin birlikte çalıştığı, çözünürlük değişince panelin yerinden
+oynamadığı ve HUD bölgelerinin çakışmadığı:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/final_polish_scenario.gd
+```
+
+**On dakikalık** kesintisiz oynanış: drone sürekli bozulma bantlarını geçerken
+statik bellek, düğüm/nesne/orphan sayıları ve kare süresi iki saniyede bir
+örneklenir, ilk üçte bir ile son üçte bir karşılaştırılır. Tam süre koşar, bu
+yüzden on dakika sürer:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/soak_probe.gd
+```
+
+Ölçüm yöntemi hakkında bir not: bu makinede ana döngü ekran tazeleme hızına
+sabitlenebiliyor (bkz. `tests/fpv_render_probe.gd`), ve Godot'un dokümanı
+`TIME_FPS`'in saniyede bir güncellendiğini söylüyor. Bu yüzden ortalama FPS tek
+başına ayırt edici değildir; kaydedilir ama testin dayandığı şey değildir.
+Gerçek sinyali bellek/nesne eğrileri ve kare süresinin eğilimi taşır — Godot
+orphan düğümleri sızıntı göstergesi olarak belgeliyor, Unity'nin resmi sızıntı
+iş akışı da aynı şekilde zaman içindeki bellek eğrisini karşılaştırmayı öneriyor.
+
 ## Proje yapısı
 
 ```
@@ -335,7 +462,12 @@ scripts/fpv_camera_rig.gd  onboard kamera, feed ve PNG yakalama tamponu
 scripts/fpv_panel.gd       panelin yerleşimi ve shader ayarları
 scripts/helipad_detection_client.gd   servise polling ve HTTP istemcisi
 scripts/helipad_detection_overlay.gd  kutu/etiket/"Sinyal yok" çizimi
-shaders/fpv_scanline.gdshader  scanline ve gürültü efekti
+scripts/fpv_signal_link.gd   downlink kalitesinin tek otoritesi
+scripts/settings_store.gd    ayarların okunması, kırpılması, uygulanması, kaydı
+scripts/settings_menu.gd     Tab ile açılan ayarlar paneli
+scripts/detection_history.gd       epizot kuralı ve halka tampon
+scripts/detection_history_panel.gd tespit geçmişi listesi
+shaders/fpv_scanline.gdshader  scanline/gürültü ve sinyal bozulması efektleri
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır
 services/helipad-detector  helipad tespit servisi (bkz. aşağı)
@@ -353,12 +485,16 @@ projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
 
 - İrtifa göstergesi `y = 0` zemin düzlemine göredir; bir binanın üzerindeyken
   binanın çatısına olan yüksekliği değil, zemine olan yüksekliği gösterir.
-- Ses, hasar modeli ve menü yoktur; kapsam dışı bırakılmıştır.
+- Ses ve hasar modeli yoktur; kapsam dışı bırakılmıştır. Menü olarak yalnızca
+  `Tab` ile açılan ayarlar paneli vardır (tespit aralığı ve FPV çözünürlüğü);
+  ses, grafik kalitesi veya tuş atama bölümleri yoktur.
 - Yakalanan kareler diske hiç yazılmaz; yalnızca bellekte tutulur ve tespit
   servisine gönderilirken doğrudan istek gövdesine kopyalanır. Servisin adresi
-  çalışma zamanında değiştirilemez (yalnızca `@export` varsayılanı), ve
-  geçmiş tespitler hiçbir yerde loglanmaz veya saklanmaz — yalnızca en son
-  sonuç gösterilir.
+  çalışma zamanında değiştirilemez (yalnızca `@export` varsayılanı).
+- Tespit geçmişi yalnızca bellektedir: oyun içi panelde gösterilir, diske
+  yazılmaz ve oyundan çıkınca kaybolur. Kalıcı olan tek şey `user://settings.cfg`
+  içindeki iki ayardır. Liste `capacity` (varsayılan 50) kaydında sabittir;
+  daha eski tespitler geri getirilemez.
 - Yakalama, motorun görüntüyü geri okuyabilmesini gerektirir. Headless
   çalıştırmada `capture_now()` boş tampon döndürüp bir kez uyarır ve otomatik
   kadans durur; bu bir hata değil, kasıtlı davranıştır. Yetenek varsayımla değil,
@@ -368,5 +504,12 @@ projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
   genişliğine sığmadığında kendini gizler. Varsayılanlarda bu eşik **684 piksel**:
   683 ve altında panel görünmez, 684 ve üstünde görünür. Amaç hız göstergesinin
   üzerine binmemesi; `reserved_left_px` ile ayarlanabilir.
-- `FpvPanel.panel_size` ile `FpvCameraRig.fpv_resolution` farklıysa görüntü
-  ölçeklenir ve bir kez uyarı verilir; aynı tutmanız önerilir.
+- `FpvPanel.panel_size` ile `FpvCameraRig.fpv_resolution` farklı olabilir ve
+  artık normalde farklıdır: ayarlar menüsü feed çözünürlüğünü değiştirirken
+  panelin ekrandaki boyutu sabit kalır, görüntü de `KEEP_ASPECT_CENTERED` ile
+  ölçeklenir. Bu beklenen davranıştır; başlangıçta bir kez bilgi satırı basılır.
+- Sinyal kaybı efektinin ayrı bir açma/kapama anahtarı yoktur. `effect_enabled`
+  yalnızca kozmetik scanline/gürültü katmanını kapatır; sinyal durumu tespit
+  kapısının da okuduğu oynanış durumudur, ve panele özel bir geçersiz kılma
+  görüntünün temiz görünüp tespitin ölü olduğu bir çelişki üretirdi. Efekti
+  susturmanın yolu `FpvSignalLink`'i (örneğin `dropouts_enabled`) ayarlamaktır.

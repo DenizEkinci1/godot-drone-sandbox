@@ -47,6 +47,12 @@ extends Node
 ## see. Left unset, polling is never paused by visibility.
 @export var visibility_source_path: NodePath
 
+## The FpvSignalLink whose blackout state gates polling. When the downlink is
+## down the drone is not sending usable pictures, so there is nothing to detect
+## in: polling stops until the link returns. Left unset, polling is never
+## paused by link state, which is how every pre-link caller still behaves.
+@export var link_source_path: NodePath
+
 const FPV_RIG_GROUP := &"fpv_rig"
 const DETECT_PATH := "/detect"
 const FILE_FIELD_NAME := "file"
@@ -66,6 +72,12 @@ signal detection_unreachable(reason: String)
 
 var _rig: Node = null
 var _visibility_source: Node = null
+var _link_source: Node = null
+## Set the moment a down-link is published by any route. Its only job is to stop
+## the one deferred initial publish from repeating an edge that already fired in
+## the same frame; it is never cleared, because that deferred call runs exactly
+## once and nothing reads the flag afterwards.
+var _published_link_state: bool = false
 var _request_in_flight: bool = false
 var _warned_about_missing_rig: bool = false
 ## Counter folded into each request's boundary marker so two boundaries never
@@ -91,9 +103,32 @@ func _ready() -> void:
 		if _visibility_source is CanvasItem:
 			(_visibility_source as CanvasItem).visibility_changed.connect(_on_visibility_source_changed)
 
+	if link_source_path != NodePath():
+		var candidate := get_node_or_null(link_source_path)
+		# A node that resolves but is not a link is worse than no link at all:
+		# an unguarded call() would fail closed here and fail open in the panel,
+		# leaving a clean picture over dead detection. Both consumers therefore
+		# check the shape first and fall back to "no link", which is the one
+		# state they already agree on. Mirrors the `is CanvasItem` guard the
+		# visibility source has used since this file was written.
+		if candidate != null and candidate.has_method("is_blacked_out"):
+			_link_source = candidate
+			_link_source.connect("blackout_changed", _on_link_blackout_changed)
+		else:
+			push_warning(
+				"HelipadDetectionClient cannot use link_source_path \"%s\" " % link_source_path
+				+ "(missing, or not an FpvSignalLink); polling is never paused by link state."
+			)
+
 	_apply_timer_paused_state()
 	_timer.start()
 	set_process(true)
+	# Publishing is otherwise edge-triggered, so a client that becomes ready
+	# while the link is already down would never say so and its overlay would
+	# sit in the clear state over a dead feed. Deferred rather than emitted
+	# here because sibling consumers connect in their own _ready, which for a
+	# node declared after this one has not run yet.
+	_publish_initial_link_state.call_deferred()
 
 
 func _process(_delta: float) -> void:
@@ -120,6 +155,54 @@ func _on_visibility_source_changed() -> void:
 	_apply_timer_paused_state()
 
 
+## Losing the link is a detection outcome, not just a reason to stop asking.
+##
+## Pausing the timer alone would leave the last result standing: the overlay
+## only changes state when one of the three signals fires, so a hit drawn just
+## before a blackout would keep its box and its percentage on top of a feed that
+## is no longer showing anything. Worse, a request already in flight when the
+## link drops would land up to request_timeout_seconds later and publish a fresh
+## hit from a picture the player never saw.
+##
+## So going down cancels the outstanding request and publishes "unreachable",
+## which is the state that already means "no usable answer right now" and that
+## the overlay already renders as "Sinyal yok".
+func _on_link_blackout_changed(blacked_out: bool) -> void:
+	if blacked_out:
+		_abandon_in_flight_request()
+	_apply_timer_paused_state()
+	if blacked_out:
+		_publish_link_down()
+
+
+func _publish_initial_link_state() -> void:
+	if not is_inside_tree():
+		return
+	# A real edge landing before this deferred call runs has already published
+	# the same outcome; publishing again would put two identical entries in
+	# front of every consumer, including the detection history this delivery
+	# adds later, which counts what it is told.
+	if _published_link_state:
+		return
+	if not _is_link_up():
+		_publish_link_down()
+
+
+func _publish_link_down() -> void:
+	_published_link_state = true
+	detection_unreachable.emit("link_down")
+
+
+func _abandon_in_flight_request() -> void:
+	if not _request_in_flight:
+		return
+	# cancel_request() is safe to call when nothing is pending, but the flag has
+	# to be cleared either way or the next poll after recovery would be skipped
+	# by the single-in-flight guard forever.
+	_http.cancel_request()
+	_request_in_flight = false
+
+
 func _is_visibility_source_visible() -> bool:
 	if _visibility_source == null:
 		return true
@@ -128,10 +211,22 @@ func _is_visibility_source_visible() -> bool:
 	return true
 
 
+func _is_link_up() -> bool:
+	if _link_source == null:
+		return true
+	return not bool(_link_source.call("is_blacked_out"))
+
+
+## The one place that decides whether polling runs. Every reason to stop -
+## disabled by configuration, a panel nobody can see, a downlink that is down -
+## is ANDed here rather than each owning its own pause flag, so two reasons
+## overlapping can never leave the timer running.
 func _apply_timer_paused_state() -> void:
 	if _timer == null:
 		return
-	_timer.paused = not (polling_enabled and _is_visibility_source_visible())
+	_timer.paused = not (
+		polling_enabled and _is_visibility_source_visible() and _is_link_up()
+	)
 
 
 func _on_poll_tick() -> void:
@@ -169,6 +264,12 @@ func _on_request_completed(
 	result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray
 ) -> void:
 	_request_in_flight = false
+	# A response that was already on the wire when the link dropped describes a
+	# picture the player never received. Cancelling above usually prevents this
+	# from arriving at all; dropping it here as well means a response that races
+	# the cancel cannot publish a hit from a dead downlink either.
+	if not _is_link_up():
+		return
 	if result != HTTPRequest.RESULT_SUCCESS:
 		detection_unreachable.emit(_reason_for_result(result))
 		return

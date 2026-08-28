@@ -7,6 +7,11 @@
 [ext_resource type="PackedScene" path="res://scenes/fpv_panel.tscn" id="5_fpv_panel"]
 [ext_resource type="Script" path="res://scripts/helipad_detection_client.gd" id="6_detection_client"]
 [ext_resource type="Script" path="res://scripts/helipad_detection_overlay.gd" id="7_detection_overlay"]
+[ext_resource type="Script" path="res://scripts/fpv_signal_link.gd" id="8_signal_link"]
+[ext_resource type="Script" path="res://scripts/settings_store.gd" id="9_settings_store"]
+[ext_resource type="Script" path="res://scripts/settings_menu.gd" id="10_settings_menu"]
+[ext_resource type="Script" path="res://scripts/detection_history.gd" id="11_history"]
+[ext_resource type="Script" path="res://scripts/detection_history_panel.gd" id="12_history_panel"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
 sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
@@ -108,6 +113,7 @@ radius = 1.7
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_session")
+settings_menu_path = NodePath("HUD/SettingsMenu")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment")
@@ -349,6 +355,10 @@ mesh = SubResource("Mesh_leaves")
 [node name="Drone" parent="." groups=["drone"] instance=ExtResource("3_drone")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
 
+[node name="FpvSignalLink" type="Node" parent="."]
+script = ExtResource("8_signal_link")
+station_path = NodePath("../Helipad")
+
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("4_hud")
 
@@ -379,12 +389,30 @@ theme_override_font_sizes/font_size = 16
 text = "controls"
 
 [node name="FpvPanel" parent="HUD" instance=ExtResource("5_fpv_panel")]
+signal_link_path = NodePath("../../FpvSignalLink")
 
 [node name="HelipadDetectionClient" type="Node" parent="HUD"]
 script = ExtResource("6_detection_client")
 visibility_source_path = NodePath("../FpvPanel")
+link_source_path = NodePath("../../FpvSignalLink")
 
 [node name="HelipadDetectionOverlay" type="Control" parent="HUD"]
 script = ExtResource("7_detection_overlay")
 fpv_panel_path = NodePath("../FpvPanel")
 detection_client_path = NodePath("../HelipadDetectionClient")
+
+[node name="DetectionHistory" type="Node" parent="HUD"]
+script = ExtResource("11_history")
+detection_client_path = NodePath("../HelipadDetectionClient")
+
+[node name="DetectionHistoryPanel" type="Control" parent="HUD"]
+script = ExtResource("12_history_panel")
+detection_history_path = NodePath("../DetectionHistory")
+
+[node name="SettingsStore" type="Node" parent="HUD"]
+script = ExtResource("9_settings_store")
+detection_client_path = NodePath("../HelipadDetectionClient")
+
+[node name="SettingsMenu" type="Control" parent="HUD"]
+script = ExtResource("10_settings_menu")
+settings_store_path = NodePath("../SettingsStore")

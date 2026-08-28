@@ -65,16 +65,56 @@ extends Control
 		noise_strength = value
 		_apply_effect()
 
+## The FpvSignalLink whose quality drives the degradation treatment. Left
+## unset, the panel behaves exactly as it did before the link existed: quality
+## stays at 1.0 and every degradation term contributes nothing.
+@export var signal_link_path: NodePath
+
+## Appearance of the feed at zero signal quality. Every one of these is scaled
+## by the loss inside the shader, so all of them vanish at full quality.
+@export_range(0.0, 1.0, 0.01) var loss_noise_strength: float = 0.55:
+	set(value):
+		loss_noise_strength = value
+		_apply_effect()
+
+@export_range(0.0, 0.5, 0.005) var loss_tear_strength: float = 0.06:
+	set(value):
+		loss_tear_strength = value
+		_apply_effect()
+
+@export_range(0.0, 10.0, 0.1) var loss_tear_speed: float = 1.7:
+	set(value):
+		loss_tear_speed = value
+		_apply_effect()
+
+@export_range(0.001, 1.0, 0.001) var loss_tear_width: float = 0.09:
+	set(value):
+		loss_tear_width = value
+		_apply_effect()
+
+@export_range(0.0, 1.0, 0.01) var loss_desaturation: float = 0.8:
+	set(value):
+		loss_desaturation = value
+		_apply_effect()
+
+@export_range(0.0, 1.0, 0.01) var loss_dim: float = 0.25:
+	set(value):
+		loss_dim = value
+		_apply_effect()
+
 @onready var _border: ColorRect = $Border
 @onready var _feed: TextureRect = $Border/Feed
 
 var _rig: Node = null
+var _link: Node = null
+var _signal_quality: float = 1.0
 var _warned_about_missing_rig: bool = false
 var _warned_about_size_mismatch: bool = false
 
 
 func _ready() -> void:
 	_resolve_rig()
+	_resolve_link()
 	get_viewport().size_changed.connect(_apply_layout)
 	_apply_layout()
 	_apply_effect()
@@ -102,16 +142,52 @@ func _resolve_rig() -> void:
 			_warned_about_missing_rig = true
 			push_warning("FpvPanel found no node in the \"fpv_rig\" group yet; the panel stays blank until one appears.")
 		return
-	# Two independent exports describe one picture. They are allowed to differ,
-	# but silently scaling the feed is the kind of thing nobody notices.
+	# Two independent exports describe one picture, and they are meant to differ
+	# now: the settings menu changes the feed resolution while the panel keeps
+	# the same size on screen, which is what a resolution setting means. The
+	# Feed's STRETCH_KEEP_ASPECT_CENTERED handles the scaling. Reported once at
+	# a glance-level so a mismatch nobody intended is still visible, without
+	# telling the reader to "fix" a configuration the game now ships.
 	var feed_size: Vector2i = _rig.get("fpv_resolution")
 	if feed_size != panel_size and not _warned_about_size_mismatch:
 		_warned_about_size_mismatch = true
-		push_warning(
-			"FpvPanel draws a %s panel from a %s feed; the image is scaled. "
+		print(
+			"FpvPanel draws a %s panel from a %s feed; the image is scaled to fit. "
 			% [panel_size, feed_size]
-			+ "Set FpvPanel.panel_size and FpvCameraRig.fpv_resolution to the same value to avoid it."
+			+ "This is expected whenever the feed resolution is not the panel size."
 		)
+
+
+func _resolve_link() -> void:
+	if signal_link_path == NodePath():
+		return
+	var candidate := get_node_or_null(signal_link_path)
+	# Shape-checked before use for the same reason the detection client checks
+	# its own link: an unguarded call on a wrong-typed node would leave these
+	# two consumers disagreeing about whether the link is up.
+	if candidate == null or not candidate.has_method("get_link_quality"):
+		push_warning(
+			"FpvPanel cannot use signal_link_path \"%s\" " % signal_link_path
+			+ "(missing, or not an FpvSignalLink); the feed stays at full signal quality."
+		)
+		return
+	_link = candidate
+	_link.connect("link_quality_changed", _on_link_quality_changed)
+	# Take the link's current value rather than waiting for its next change, so
+	# a panel that becomes ready mid-blackout does not draw one clean frame.
+	_signal_quality = _link.call("get_link_quality")
+
+
+func _on_link_quality_changed(quality: float) -> void:
+	_signal_quality = quality
+	_apply_effect()
+
+
+## The signal quality currently being drawn, 1.0 when there is no link node.
+## Exposed so a test can compare what the panel believes against what the link
+## reports, rather than reading the shader back.
+func get_signal_quality() -> float:
+	return _signal_quality
 
 
 ## The texture currently drawn, or null when the feed has not been attached.
@@ -195,3 +271,16 @@ func _apply_effect() -> void:
 	material.set_shader_parameter(
 		"noise_strength", noise_strength if effect_enabled else 0.0
 	)
+	# The degradation treatment deliberately has NO enable flag of its own.
+	# `effect_enabled` above owns the cosmetic CRT layer; signal quality is
+	# gameplay state that the detection gate reads too, so a panel-private
+	# override would let the feed look perfect while detection stayed dead -
+	# exactly the disagreement FpvSignalLink exists to make impossible. The one
+	# way to stop the treatment is to stop the link from reporting loss.
+	material.set_shader_parameter("signal_quality", _signal_quality)
+	material.set_shader_parameter("loss_noise_strength", loss_noise_strength)
+	material.set_shader_parameter("loss_tear_strength", loss_tear_strength)
+	material.set_shader_parameter("loss_tear_speed", loss_tear_speed)
+	material.set_shader_parameter("loss_tear_width", loss_tear_width)
+	material.set_shader_parameter("loss_desaturation", loss_desaturation)
+	material.set_shader_parameter("loss_dim", loss_dim)
