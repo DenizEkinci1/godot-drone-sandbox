@@ -58,12 +58,39 @@ extends CharacterBody3D
 ## Propeller spin rate in radians per second.
 @export_range(0.0, 120.0, 1.0) var propeller_spin_speed: float = 28.0
 
+## One frame of flight command, expressed in exactly the units the player's
+## sticks produce. The autopilot fills this in instead of the keyboard, which is
+## what lets both fly through the same acceleration, damping and speed-ceiling
+## code below rather than through a second, subtly different motion model.
+class FlightCommand:
+	## Horizontal stick: x strafes, y drives forward. Never longer than 1.
+	var move: Vector2
+	## Vertical stick: -1 is full descent, +1 is full climb.
+	var lift: float
+	## Whether the speed ceiling is raised this frame.
+	var boost: bool
+	## Body yaw to apply this frame, in degrees.
+	var yaw_degrees: float
+
+	func _init(
+		move_input: Vector2 = Vector2.ZERO,
+		lift_input: float = 0.0,
+		use_boost: bool = false,
+		yaw: float = 0.0,
+	) -> void:
+		move = move_input.limit_length(1.0)
+		lift = clampf(lift_input, -1.0, 1.0)
+		boost = use_boost
+		yaw_degrees = yaw
+
+
 @onready var _visual_pivot: Node3D = $VisualPivot
 @onready var _rotors: Node3D = $VisualPivot/Rotors
 @onready var _camera_boom: SpringArm3D = $CameraBoom
 
 var _camera_pitch_degrees: float = 0.0
 var _spawn_transform: Transform3D = Transform3D.IDENTITY
+var _flight_input_source: Object = null
 
 
 func _ready() -> void:
@@ -81,17 +108,64 @@ func _apply_camera_layout() -> void:
 	_camera_boom.add_excluded_object(get_rid())
 
 
-func _physics_process(delta: float) -> void:
-	if Input.is_action_just_pressed("reset_drone"):
-		reset_to_spawn()
+## Hands flight control to `source`, which must answer
+## `poll_flight_command(delta) -> FlightCommand`. While a source holds control
+## the player's sticks, mouse look and reset key are ignored entirely - not
+## blended - so there is no frame in which both are steering. Pass null, or call
+## clear_flight_input_source(), to give control back.
+func set_flight_input_source(source: Object) -> void:
+	if source != null and not source.has_method("poll_flight_command"):
+		push_error(
+			"DroneController was handed a flight input source without a "
+			+ "poll_flight_command(delta) method; manual control is kept."
+		)
 		return
+	_flight_input_source = source
 
+
+## Returns manual control to the player.
+func clear_flight_input_source() -> void:
+	_flight_input_source = null
+
+
+## True while something other than the player is flying.
+func is_under_automatic_control() -> bool:
+	return is_instance_valid(_flight_input_source)
+
+
+## The player's sticks, read only when no autopilot holds control. Manual input
+## is skipped rather than overridden, so a key held down through an automatic
+## landing has no effect at all while it runs.
+func _read_manual_command() -> FlightCommand:
 	var strafe := Input.get_axis("move_left", "move_right")
 	var forward := Input.get_axis("move_back", "move_forward")
 	# limit_length keeps a diagonal from being faster than a straight line.
-	var move_input := Vector2(strafe, forward).limit_length(1.0)
-	var lift_input := Input.get_axis("move_down", "move_up")
-	var speed_cap := max_speed * (boost_multiplier if Input.is_action_pressed("boost") else 1.0)
+	return FlightCommand.new(
+		Vector2(strafe, forward),
+		Input.get_axis("move_down", "move_up"),
+		Input.is_action_pressed("boost"),
+		0.0,
+	)
+
+
+func _physics_process(delta: float) -> void:
+	var command: FlightCommand = null
+	if is_instance_valid(_flight_input_source):
+		command = _flight_input_source.poll_flight_command(delta)
+		if command == null:
+			command = FlightCommand.new()
+	else:
+		if Input.is_action_just_pressed("reset_drone"):
+			reset_to_spawn()
+			return
+		command = _read_manual_command()
+
+	if not is_zero_approx(command.yaw_degrees):
+		rotate_y(deg_to_rad(command.yaw_degrees))
+
+	var move_input := command.move
+	var lift_input := command.lift
+	var speed_cap := max_speed * (boost_multiplier if command.boost else 1.0)
 
 	# The heading comes from the body basis, never from the tilted visual pivot.
 	var heading := global_transform.basis
@@ -142,6 +216,11 @@ func _update_tilt(delta: float) -> void:
 ## Single entry point for look input, in mouse pixels. The mouse handler and the
 ## engine-driven tests both come through here.
 func apply_look(delta_pixels: Vector2) -> void:
+	# Look is a manual control too. Letting the mouse yaw the body mid-landing
+	# would fight the autopilot for the same axis, since it steers by yawing the
+	# nose toward the pad and then flying forward.
+	if is_instance_valid(_flight_input_source):
+		return
 	rotate_y(deg_to_rad(-delta_pixels.x * yaw_sensitivity))
 	_camera_pitch_degrees = clampf(
 		_camera_pitch_degrees - delta_pixels.y * pitch_sensitivity,

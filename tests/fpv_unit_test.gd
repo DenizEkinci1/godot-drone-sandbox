@@ -16,7 +16,7 @@ const DroneScript := preload("res://scripts/drone_controller.gd")
 const RigScript := preload("res://scripts/fpv_camera_rig.gd")
 
 const EXPORTED_PARAMETERS: Array[String] = [
-	"fpv_resolution", "fpv_fov", "fpv_pitch_degrees",
+	"fpv_resolution", "fpv_fov", "fpv_pitch_degrees", "pitch_adjust_speed_degrees",
 	"capture_enabled", "captures_per_second", "buffer_frame_count",
 ]
 const EPSILON := 0.001
@@ -68,6 +68,8 @@ func _run() -> void:
 	_subviewport_is_a_live_shared_feed(rig, viewport)
 	_chase_camera_is_the_only_current_camera(chase_camera, fpv_camera)
 	await _fpv_camera_applies_the_exported_pitch(rig, fpv_camera)
+	await _the_pitch_setter_clamps_out_of_range_values(rig)
+	await _arrow_keys_sweep_the_pitch_and_reach_the_lens(rig, fpv_camera)
 	await _fpv_camera_leans_with_the_visual_pivot(drone, pivot, rig, fpv_camera)
 	await _resolution_and_fov_exports_reach_the_feed(rig, viewport, fpv_camera)
 	_capture_rate_is_clamped_to_the_supported_band(rig)
@@ -135,6 +137,81 @@ func _fpv_camera_applies_the_exported_pitch(rig: RigScript, fpv: Camera3D) -> vo
 	_check("fpv_camera_uses_the_exported_pitch",
 		absf(pitch - rig.fpv_pitch_degrees) < 0.5,
 		"lens pitch %.3f deg vs export %.3f deg" % [pitch, rig.fpv_pitch_degrees])
+
+
+## fpv_pitch_degrees is written by code (the arrow-key sweep below), not only
+## dragged in the Inspector, so the export_range slider bound is not what
+## actually protects the camera from an absurd angle - the setter has to.
+func _the_pitch_setter_clamps_out_of_range_values(rig: RigScript) -> void:
+	rig.fpv_pitch_degrees = -500.0
+	_check("the_setter_clamps_a_value_far_below_the_minimum",
+		is_equal_approx(rig.fpv_pitch_degrees, RigScript.MIN_PITCH_DEGREES),
+		"fpv_pitch_degrees = %.2f (expected the minimum, %.2f)" % [
+			rig.fpv_pitch_degrees, RigScript.MIN_PITCH_DEGREES])
+	rig.fpv_pitch_degrees = 500.0
+	_check("the_setter_clamps_a_value_far_above_the_maximum",
+		is_equal_approx(rig.fpv_pitch_degrees, RigScript.MAX_PITCH_DEGREES),
+		"fpv_pitch_degrees = %.2f (expected the maximum, %.2f)" % [
+			rig.fpv_pitch_degrees, RigScript.MAX_PITCH_DEGREES])
+	rig.fpv_pitch_degrees = -12.0
+	await process_frame
+
+
+## The whole point of the feature: holding Down tilts the lens further toward
+## the ground, holding Up brings it back level, and holding either long enough
+## reaches its clamp rather than overshooting past it. Driven through the real
+## Input actions - the same ones a key press feeds - not by calling a method
+## directly, since the input wiring itself is what this proves.
+func _arrow_keys_sweep_the_pitch_and_reach_the_lens(rig: RigScript, fpv: Camera3D) -> void:
+	rig.get_parent().rotation = Vector3.ZERO
+	rig.fpv_pitch_degrees = -12.0
+	await process_frame
+
+	_check("neither_arrow_key_leaves_the_pitch_unchanged",
+		is_equal_approx(rig.fpv_pitch_degrees, -12.0),
+		"fpv_pitch_degrees drifted to %.2f with no key held" % rig.fpv_pitch_degrees)
+
+	Input.action_press("fpv_pitch_down")
+	for i in range(6):
+		await process_frame
+	Input.action_release("fpv_pitch_down")
+	var after_a_few_frames := rig.fpv_pitch_degrees
+	_check("holding_down_tilts_the_lens_further_toward_the_ground",
+		after_a_few_frames < -12.0,
+		"fpv_pitch_degrees moved to %.2f (expected below -12.0)" % after_a_few_frames)
+
+	# Held long enough, Down must reach the clamp and stop exactly there -
+	# never past it, and never short of it given enough time. The frame count
+	# is generous rather than derived from a measured delta, so the check does
+	# not depend on how fast this machine happens to run headless.
+	Input.action_press("fpv_pitch_down")
+	for i in range(700):
+		await process_frame
+	Input.action_release("fpv_pitch_down")
+	_check("holding_down_long_enough_reaches_the_minimum_and_stops_there",
+		is_equal_approx(rig.fpv_pitch_degrees, RigScript.MIN_PITCH_DEGREES),
+		"fpv_pitch_degrees settled at %.2f (expected the minimum, %.2f)" % [
+			rig.fpv_pitch_degrees, RigScript.MIN_PITCH_DEGREES])
+
+	# And the lens itself follows, not just the export - the same live-pose
+	# assertion _fpv_camera_applies_the_exported_pitch makes, at the new angle.
+	await process_frame
+	var lens_pitch := _lens_pitch_degrees(fpv)
+	_check("the_lens_follows_the_pitch_down_to_the_clamp",
+		absf(lens_pitch - rig.fpv_pitch_degrees) < 0.5,
+		"lens pitch %.3f deg vs export %.3f deg" % [lens_pitch, rig.fpv_pitch_degrees])
+
+	Input.action_press("fpv_pitch_up")
+	for i in range(700):
+		await process_frame
+	Input.action_release("fpv_pitch_up")
+	_check("holding_up_long_enough_reaches_the_maximum_and_stops_there",
+		is_equal_approx(rig.fpv_pitch_degrees, RigScript.MAX_PITCH_DEGREES),
+		"fpv_pitch_degrees settled at %.2f (expected the maximum, %.2f)" % [
+			rig.fpv_pitch_degrees, RigScript.MAX_PITCH_DEGREES])
+
+	rig.fpv_pitch_degrees = -12.0
+	await process_frame
 
 
 ## The whole reason for mounting on the pivot: when the drone leans, the feed

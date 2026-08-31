@@ -38,6 +38,9 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot bash tools/godot.sh --pat
 | `R` | Drone'u helipad üzerindeki başlangıç noktasına döndürür |
 | `Esc` | İmleci serbest bırakır; ekrana tıklayınca tekrar yakalanır |
 | `Tab` | Ayarlar menüsünü açar/kapatır; oyun durmaz |
+| `↑` / `↓` | Onboard (FPV) kamerayı yukarı/aşağı eğer; basılı tutunca sürer |
+| `Enter` | Helipad tespit edildiyse otomatik inişi onaylar |
+| `X` | Süren otomatik inişi iptal eder, kontrolü geri alır |
 
 Tuşlar `project.godot` içinde InputMap eylemi olarak tanımlıdır ve
 `physical_keycode` kullanır: W/A/S/D, QWERTY olmayan düzenlerde de aynı fiziksel
@@ -77,7 +80,8 @@ uygulanır ve kamera doğru yere geçer.
 | --- | --- | --- |
 | `fpv_resolution` | 320 × 180 | Feed ve yakalanan PNG çözünürlüğü; her kenar 16–1920 arasına kırpılır |
 | `fpv_fov` | 95° | Onboard lensin görüş açısı |
-| `fpv_pitch_degrees` | −12° | Lensin aşağı bakış açısı |
+| `fpv_pitch_degrees` | −12° | Lensin aşağı bakış açısı; `↑`/`↓` ile uçuşta değiştirilebilir, −89°…30° arasına kırpılır |
+| `pitch_adjust_speed_degrees` | 40°/s | `↑`/`↓` basılı tutulduğunda açının değişim hızı |
 | `capture_enabled` | açık | Kapalıyken feed görünür kalır, yalnızca yakalama durur |
 | `captures_per_second` | 4.0 | Otomatik yakalama hızı; 2–5 aralığına kırpılır |
 | `buffer_frame_count` | 8 | Halkada tutulan kare sayısı; 1–64 arasına kırpılır |
@@ -337,12 +341,113 @@ Her satır görev-başlangıcına göre zaman damgası, hedef adı ve epizot boy
 görülen **en yüksek** güveni taşır. Bağlantı kopması da bir epizodu kapatır.
 Liste `capacity` (varsayılan 50) kaydında sabitlenir; dolduğunda en eski düşer.
 
+## Otomatik iniş modu
+
+Tespit sistemi bir helipad bulduğunda HUD'un altında bir teklif belirir:
+`Helipad tespit edildi — Otomatik iniş yapılsın mı?  [Enter] Onayla`. Onay
+verilene kadar hiçbir otomatik hareket başlamaz; teklif yalnızca kadrajda
+gerçekten bir pist varken durur, çünkü onayın koşulu ile teklifin koşulu aynı
+`can_approve()` çağrısıdır. Tespit kaybolursa teklif de kalkar.
+
+`Enter` ile onay verildiğinde sırayla: **Yaklaşılıyor** (hedefin üzerine yatay
+yaklaşma, burun hedefe döner), **İniş yapılıyor** (hedef kilitlenir, alçalma
+hızı yere yaklaştıkça düşer), **İniş tamamlandı**. Her durum HUD'da yazar.
+İniş boyunca manuel kontroller devre dışıdır: uçuş tuşları okunmaz, fare
+gövdeyi çevirmez ve `↑`/`↓` ile FPV kamerası da eğilemez. Kamera kilidi
+bilerek konuldu — hedef tahmini tam da o kameradan ölçülür, dolayısıyla iniş
+sırasında kamerayı süpürmek hedefi zeminde kaydırır ya da pisti kadrajdan
+çıkarıp tespit kaybı iptaline yol açar. `X` her an inişi iptal edip kontrolü
+geri verir; iptal, iniş ve durdurma hallerinde kamera kilidi de kalkar.
+
+### Hedefin nasıl bulunduğu
+
+Tespit kutusunun merkezinden FPV kamerasının kendi ışını fırlatılır ve fizik
+dünyasıyla kesiştiği nokta hedef olarak alınır (`LandingTargetEstimator`).
+Bu yöntem, kutu boyutundan mesafe tahminine ölçümle tercih edildi: 12–45 m
+irtifa ve −25°…−70° kamera açısı arasındaki beş pozdan hedef, 7 m yarıçaplı
+pistin merkezine 0.22–1.66 m uzaklıkta bulundu.
+
+Kutu boyutundan mesafe tahmininin bu projede sabit bir referansı yok: detektörün
+kutusu `ring_search_multiple` ile sınırlı bir renk-bölgesi algoritmasından gelir
+ve çevredeki bölge fazla büyüyünce kırmızı çekirdeğe geri düşer, ayrıca detektör
+60°'ye kadar açıdan çalıştığı için kutu genelde eğik bir elipsin sınırlayıcı
+dikdörtgenidir — genişlik ile yükseklik aynı şeyi ifade etmez.
+
+Tahmin edilemeyen her girdi reddedilir: kamera yok, kutu merkezi kadrajın
+dışında, ışın hiçbir şeye çarpmadı, ya da çarpılan yüzey iniş için fazla eğik
+(duvar). Reddedilen bir tespit hedefi güncellemez.
+
+### İptal ve güvenli durdurma
+
+| Durum | Ne olur |
+| --- | --- |
+| Oyuncu `X`'e bastı | `İniş iptal edildi`, kontrol hemen geri verilir |
+| Yaklaşma sırasında tespit 3 sn gelmedi | `Hedef görüntüden kayboldu` |
+| Hedef bir anda 12 m'den fazla kaydı | `Hedef konumu aniden değişti` |
+| Hedef, onaylanan noktadan toplam 15 m'den fazla uzaklaştı | `Hedef konumu aniden değişti` |
+| 6 sn boyunca hedefe 1 m yaklaşılamadı | `Hedefe yaklaşılamıyor` |
+| 6 sn boyunca 1 m alçalınamadı | `Hedefe yaklaşılamıyor` |
+
+Her durumda drone durur ve kontrol oyuncuya döner.
+
+**Yaklaşma düz bir çizgidir ve engelden kaçınma yoktur.** Otopilot yalnızca
+hedefin yatay yönüne sürer ve yaklaşma boyunca irtifayı korur; yol planlaması
+yapmaz.
+
+Yine de bu sahnede engel yüzünden `Hedefe yaklaşılamıyor` almak ölçülemedi.
+3200 poz tarandı; 524'ü teklif verilebilir durumdaydı, bunların 20'sinde
+0.85 m gövde için koridor kapalıydı (8'i bina, 12'si ağaç tepesi) ve
+**20'sinin 20'si de inişi tamamladı** — drone engele dayanıp kaysa bile
+yaklaşmayı sürdürebiliyor. Yani bu mesajın sebebi pratikte geometri değil,
+drone'un tutulması ya da hedefin ulaşılamaz olmasıdır.
+
+Buna karşılık dokunuş artık yalnızca hedefe olan mesafeye bakmaz: drone'un
+altında gerçekten bir yüzey bulunması da gerekir (`ground_probe_distance`).
+Hedef bir noktadır ve yüksek bir yüzeyin kenarına yakın bir noktanın hemen
+yanında boşluk vardır; yalnızca mesafeye bakmak bu pencereyi daraltır ama
+kapatmaz. Ölçüldü: mesafe sınırı konduktan sonra bile Building7'nin çatı
+kenarındaki bir hedef onaylanıp "iniş tamamlandı" veriyordu — altında
+30.44 m boşlukla.
+
+Bu otopilot yalnızca alçalabilir: yaklaşma irtifayı korur, hiçbir aşama
+tırmanmaz. Bu yüzden drone'un altında (dokunuş eşiğinden daha aşağıda)
+olmayan bir hedef inilebilir değildir ve **teklif hiç görünmez** — pistin
+üzerinde zaten durmakta olan bir drone için de böyledir. Bu, tuşa basıldıktan
+sonra reddetmeye yeğlendi: aksi halde ya hiçbir şey olmazdı, ya da gayet
+sağlam bir pist hakkında hata mesajı gösterilirdi.
+
+Dokunuş tespiti üç koşulun birlikte sağlanmasıdır: kilitlenmiş hedefe olan
+yüksekliğin `touchdown_height` altına inmesi, yatayda ona `touchdown_radius`
+kadar yaklaşılmış olması **ve** drone'un altında `ground_probe_distance`
+mesafesinde gerçekten bir yüzey bulunması. Yalnızca yükseklik yetmez —
+alçalma hedeften `descent_start_radius` kadar uzakta başlayabildiği için,
+yüksekteki bir yüzeyin (çatı, çıkıntı) kenarının dışında, boşlukta asılıyken
+de yükseklik koşulu sağlanabilirdi. Yükseklik sağlanıp diğer iki koşuldan biri
+sağlanmadıysa drone alçalmayı durdurup yatayda yaklaşmayı sürdürür;
+başaramazsa alçalma ilerlemesi durduğu için `Hedefe yaklaşılamıyor` ile
+güvenli biçimde durdurulur.
+
+`is_on_floor()` kullanılmaz. Drone `MOTION_MODE_FLOATING`
+ile uçar ve bu modda Godot her teması duvar sayar, dolayısıyla zeminde
+dururken bile `is_on_floor()` false kalır. Bu varsayım testte sabitlenmiştir:
+motion mode değişirse test düşer. Alçalma başladıktan sonra
+tespit kaybı inişi durdurmaz: hedef kilitlenmiştir ve drone pistin üzerine
+indikçe pistin kadrajdan çıkması beklenen bir durumdur.
+
+Kadrajın kestiği (kenara dayanan) bir tespit kutusu hedefi güncellemez. Böyle
+bir kutunun merkezi pistin değil, görünen parçanın merkezidir; yaklaşmanın
+sonunda — pist tam da kadraja sığmaz hale geldiğinde — bu kutulardan hedef
+güncellemek inişi pistin kenarına kaydırır.
+
 ## Doğrulama
 
-Onu da gerçek Godot motorunu çalıştırır; altısı headless, dördü gerçek bir
-pencerede render alır. Kanıt dosyaları `test-output/` altına yazılır.
+Toplam 14 doğrulama komutu vardır; 8'i headless, 6'sı gerçek bir pencerede
+render alır. Hepsi gerçek Godot motorunu çalıştırır. Kanıt dosyaları
+`test-output/` altına yazılır. Bu üç sayı elle sayılmaz:
+`tests/static_check.gd` aşağıdaki komutları sayar ve bu satırla
+karşılaştırır — daha önce iki kez eskimişti.
 
-Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **on** eylemin
+Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **on dört** eylemin
 her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir, tabloda
 yazan tuşun bağlı kalması yeterlidir):
 
@@ -362,6 +467,21 @@ iniş, bloğa çarpma, fareyle dönüş sonrası burun yönünde uçuş, `R` ile
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd
+```
+
+Otomatik iniş: hedef tahmininin geometrisi ve her reddetme yolu, onay kapısı,
+yaklaşma/alçalma durum makinesi, iki iptal kuralı, manuel kilit ve beş farklı
+başlangıç pozundan uçurulan tam inişler:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/auto_landing_unit_test.gd
+```
+
+Otomatik iniş, gerçek pencerede: teklifin ekrana gerçekten çizilmesi, tam bir
+iniş, `X` ile iptal ve tespit kaybında güvenli durdurma:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd
 ```
 
 Gerçek render: takip karesi ve tepeden helipad karesi kaydedilir, halkaların ve
@@ -467,6 +587,9 @@ scripts/settings_store.gd    ayarların okunması, kırpılması, uygulanması, 
 scripts/settings_menu.gd     Tab ile açılan ayarlar paneli
 scripts/detection_history.gd       epizot kuralı ve halka tampon
 scripts/detection_history_panel.gd tespit geçmişi listesi
+scripts/landing_target_estimator.gd  tespit kutusundan 3B hedef konumu
+scripts/auto_landing_controller.gd   otomatik iniş otopilotu ve iptal kuralları
+scripts/auto_landing_hud.gd          iniş teklifi, durum yazısı ve iki tuş
 shaders/fpv_scanline.gdshader  scanline/gürültü ve sinyal bozulması efektleri
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır
@@ -483,6 +606,14 @@ projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
 
 ## Bilinen sınırlar
 
+- Otomatik inişte hedefi bulan ışın, dik yüzeyleri (duvar) reddeder ama **düz
+  çatıları** reddedemez: çatı da yere paraleldir. Pist ile kamera arasında düz
+  çatılı bir bina varsa tahmin "kullanılabilir" döner. Ölçülen örnek: (-38, 26,
+  20) pozundan ışın Building4'ün çatısına düşer ve hedef pistin 28 m uzağında
+  çıkar. Bunu yakalayan şey, hedefin bir anda kaymasını durduran iptal kuralı ve
+  teklifin yalnızca pist kadrajdayken görünmesidir. Tek adımlık sınırın yanında
+  kümülatif bir sınır da vardır: küçük adımlarla yürüyen bir hedef tek adım
+  kuralını geçebilir, onaylanan noktadan toplam uzaklık kuralını geçemez.
 - İrtifa göstergesi `y = 0` zemin düzlemine göredir; bir binanın üzerindeyken
   binanın çatısına olan yüksekliği değil, zemine olan yüksekliği gösterir.
 - Ses ve hasar modeli yoktur; kapsam dışı bırakılmıştır. Menü olarak yalnızca

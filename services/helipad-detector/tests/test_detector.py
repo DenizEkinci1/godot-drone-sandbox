@@ -15,6 +15,7 @@ notice.
 from __future__ import annotations
 
 import dataclasses
+import math
 import json
 import pathlib
 import struct
@@ -126,13 +127,15 @@ def test_both_confidence_factors_can_refuse_on_their_own():
     )
     red_white_but_not_round = detect_helipad(synthetic.encode_png(synthetic.render_red_square()))
     assert not round_but_not_red_white.found
-    assert round_but_not_red_white.scores["circularity_score"] > 0.0, (
+    assert round_but_not_red_white.scores["shape_score"] > 0.0, (
         "this case must pass the shape rule, or it is not testing the colour rule"
     )
     assert not red_white_but_not_round.found
-    # Measured, this case is scored rather than dropped early, so the score is
-    # asserted directly; an `or scores == {}` disjunct here was never taken.
-    assert red_white_but_not_round.scores["circularity_score"] == 0.0
+    # A square is now refused before it is scored: its contour deviates so far
+    # from any fitted ellipse that no candidate survives, so there is nothing
+    # left to carry a score. Either outcome proves the shape rule refused it,
+    # which is what this case is for.
+    assert red_white_but_not_round.scores.get("shape_score", 0.0) == 0.0
 
 
 def test_the_reported_box_covers_the_white_rim_not_only_the_red_ring():
@@ -400,9 +403,15 @@ def test_the_strongest_candidate_wins_when_two_markers_are_present():
     `IoU >= MIN_IOU or box.width < 120` - whose two halves covered opposite
     outcomes, so it stayed green either way. Splicing at 300 leaves both discs
     whole.
+
+    The weaker marker is radius 18 rather than 45. At 45 both now score exactly
+    1.0 and the ranking the test depends on does not exist: the size-aware
+    deviation ceiling deliberately stopped penalising a marker for being small,
+    so size alone no longer separates two otherwise identical markers. 18 is
+    small enough that its rasterisation noise still costs it something real.
     """
     image, ground = synthetic.render_helipad(centre=(150, 240), radius=110)
-    smaller, small_ground = synthetic.render_helipad(centre=(370, 240), radius=45)
+    smaller, small_ground = synthetic.render_helipad(centre=(370, 240), radius=18)
     image[:, 300:] = smaller[:, 300:]
 
     alone = detect_helipad(synthetic.encode_png(image[:, :300]))
@@ -620,11 +629,11 @@ class TestSettingsAreValidated:
             dict(white_ring_target=0.0),
             dict(white_ring_target=1.5),
             dict(confidence_threshold=-5.0),
-            dict(circularity_ideal=0.5, circularity_floor=0.9),
+            dict(ideal_deviation_fraction=1.0),
             dict(ring_search_multiple=0.5),
             dict(min_contour_area=0.5),
-            dict(circularity_floor=-0.1, circularity_ideal=0.5),
-            dict(circularity_floor=0.5, circularity_ideal=1.5),
+            dict(ideal_deviation_fraction=0.0),
+            dict(ellipse_deviation_base=-0.1),
             dict(min_contour_area=0),
             dict(max_upload_bytes=0),
             dict(max_decoded_pixels=-1),
@@ -859,9 +868,20 @@ class TestTunablesGovernTheOutcome:
     """
 
     def test_confidence_threshold_flips_found(self):
-        payload = synthetic.encode_png(synthetic.render_helipad()[0])
+        """Driven on a marker that does NOT score a perfect 1.0.
+
+        A full-size marker now saturates the shape ramp exactly, and `found`
+        is `confidence >= threshold`, so no legal threshold - validation caps
+        it at 1.0 - can refuse it. That is a property of the marker, not of the
+        threshold. A smaller marker sits partway up the ramp and lets the
+        threshold be moved either side of it, which is what this pins.
+        """
+        payload = synthetic.encode_png(synthetic.render_helipad(radius=18)[0])
         baseline = detect_helipad(payload)
         assert baseline.found
+        assert baseline.confidence < 1.0, (
+            "the fixture must score below the ceiling or no threshold can flip it"
+        )
         strict = dataclasses.replace(
             DEFAULTS, confidence_threshold=min(1.0, baseline.confidence + 0.05)
         )
@@ -917,22 +937,27 @@ class TestTunablesGovernTheOutcome:
         coarse = dataclasses.replace(DEFAULTS, min_contour_area=100_000)
         assert not detect_helipad(payload, coarse).found
 
-    def test_minimum_area_is_a_work_bound_and_cannot_admit_anything(self):
-        """Pinned because it is easy to assume otherwise.
+    def test_minimum_area_is_the_rule_at_the_small_end(self):
+        """What refuses a small round red thing, now that shape cannot.
 
-        Measured: small red discs are refused by roundness, not by area - a
-        rasterised circle of radius 7 to 10 reads 0.907 to 0.937 against a
-        0.88 floor and scores below the threshold on its own. So lowering the
-        area bound admits nothing; it only decides how many contours get
-        scored. If that ever stops being true this test says so.
+        This test used to assert the opposite: that the area bound was a cost
+        control and roundness refused confetti on its own. That was true while
+        roundness was measured against the enclosing circle. It is not true of
+        the size-aware ellipse ceiling that replaced it, and the difference is
+        not a regression to be tuned away - below a few pixels across a dot IS
+        a circle, and no shape measure can say otherwise without reading noise.
+
+        Measured: with the bound lifted, a 7-pixel confetti dot scores 1.0.
         """
+        payload = synthetic.encode_png(synthetic.render_red_confetti())
+        assert not detect_helipad(payload).found, "confetti must be refused as shipped"
+
         no_area_rule = dataclasses.replace(DEFAULTS, min_contour_area=1)
-        for label, render in NEGATIVES:
-            payload = synthetic.encode_png(render())
-            assert not detect_helipad(payload, no_area_rule).found, (
-                f"{label} became findable with the area bound removed, so the bound "
-                f"is now load-bearing and needs a rule of its own"
-            )
+        lifted = detect_helipad(payload, no_area_rule)
+        assert lifted.found, (
+            "the area bound is what refuses confetti now; if this stops being "
+            "true the comment on min_contour_area needs revisiting"
+        )
 
     def test_minimum_area_admits_a_marker_only_when_low_enough(self):
         payload = synthetic.encode_png(synthetic.render_helipad(radius=22)[0])
@@ -940,37 +965,78 @@ class TestTunablesGovernTheOutcome:
         raised = dataclasses.replace(DEFAULTS, min_contour_area=2_000)
         assert not detect_helipad(payload, raised).found
 
-    def test_circularity_floor_governs_the_shape_rule(self):
+    def test_the_deviation_ceiling_governs_the_shape_rule(self):
         payload = synthetic.encode_png(synthetic.render_helipad()[0])
         assert detect_helipad(payload).found
-        strict = dataclasses.replace(DEFAULTS, circularity_floor=0.995, circularity_ideal=0.999)
+        # Demanding a deviation no real rasterised marker can reach refuses it.
+        strict = dataclasses.replace(
+            DEFAULTS, ellipse_deviation_base=0.0, ellipse_deviation_raster_slack=0.001
+        )
         assert not detect_helipad(payload, strict).found
 
-    def test_circularity_ideal_governs_how_fast_the_score_rises(self):
-        # Pinned in the direction that matters: at the shipped ideal a small
-        # marker still clears the threshold, and demanding a perfect circle
-        # refuses it.
-        payload = synthetic.encode_png(synthetic.render_helipad(radius=40)[0])
+    def test_the_raster_slack_is_what_carries_a_small_marker(self):
+        """The 1/r term is not decoration; without it small markers are lost.
+
+        This is the regression that the first version of the size-aware bound
+        was written to fix: a constant ceiling tuned on a full-size marker
+        refuses the same marker once it is far enough away to be small, because
+        the pixel staircase is a fixed number of pixels and therefore a growing
+        fraction of a shrinking radius.
+        """
+        payload = synthetic.encode_png(synthetic.render_helipad(radius=22)[0])
         assert detect_helipad(payload).found
-        demanding = dataclasses.replace(DEFAULTS, circularity_floor=0.995, circularity_ideal=0.999)
-        assert not detect_helipad(payload, demanding).found
+        # Same total budget a full-size marker gets, but with no size term.
+        flat = dataclasses.replace(
+            DEFAULTS, ellipse_deviation_base=0.010, ellipse_deviation_raster_slack=0.0
+        )
+        assert not detect_helipad(payload, flat).found
 
-    def test_roundness_alone_refuses_a_stretched_marker(self):
-        """The rule that used to be split between roundness and aspect.
+    def test_elongation_alone_refuses_a_stretched_marker(self):
+        """The rule that roundness used to provide implicitly.
 
-        A width-to-height band was measured and removed: across stretch ratios
-        1.0 to 2.0 the verdict was identical with and without it, because the
-        roundness ramp refuses every candidate it would have. This pins that
-        behaviour so the band cannot quietly come back as dead weight.
+        While roundness was measured against the enclosing CIRCLE it refused
+        every stretched candidate on its own, and a separate width-to-height
+        band was removed as dead weight. Measuring against the FITTED ellipse
+        removed that side effect along with the angle dependence - a stretched
+        marker fills its own fitted ellipse perfectly - so the bound is now
+        explicit, and this pins it.
         """
         import cv2
 
         image, _ = synthetic.render_helipad(radius=120)
         height, width = image.shape[:2]
-        stretched = cv2.resize(image, (int(width * 1.4), height), interpolation=cv2.INTER_LINEAR)
+        stretched = cv2.resize(image, (int(width * 2.4), height), interpolation=cv2.INTER_LINEAR)
         detection = detect_helipad(synthetic.encode_png(stretched))
         assert not detection.found
-        assert detection.scores["aspect"] > 1.3, "the fixture must actually be stretched"
+        assert detection.scores["elongation"] > DEFAULTS.max_elongation, (
+            "the fixture must be stretched past the bound the test is about"
+        )
+        assert not detection.scores["elongation_ok"]
+
+    def test_a_marker_seen_from_an_angle_is_still_found(self):
+        """The reason the shape measure changed at all.
+
+        A circle viewed off-axis projects to an ellipse. Measured against the
+        enclosing circle, roundness fell as cos(view angle) and the detector
+        refused a real marker past about 28 degrees - it was reporting how
+        square-on the camera was, not what it was looking at. Measured against
+        the fitted ellipse it holds out to the elongation bound.
+        """
+        import cv2
+
+        image, _ = synthetic.render_helipad(radius=120)
+        height, width = image.shape[:2]
+        for degrees in (30, 45, 55):
+            squashed = cv2.resize(
+                image,
+                (width, max(1, int(height * math.cos(math.radians(degrees))))),
+                interpolation=cv2.INTER_AREA,
+            )
+            detection = detect_helipad(synthetic.encode_png(squashed))
+            assert detection.found, (
+                f"a marker seen {degrees} degrees off vertical was refused: "
+                f"{detection.confidence} {detection.scores}"
+            )
 
     def test_ring_floor_weight_is_what_refuses_a_marker_with_no_white(self):
         payload = synthetic.encode_png(synthetic.render_red_disc_without_white())
@@ -1066,21 +1132,29 @@ class TestTunablesGovernTheOutcome:
             "documented limit needs re-measuring rather than this bar being raised"
         )
 
-    def test_a_marker_too_small_to_find_is_refused_at_every_multiple(self):
-        """Below the size limit no ring search helps.
+    def test_the_small_end_is_governed_by_area_not_by_the_ring_search(self):
+        """Where the small-marker limit now lives.
 
-        A radius-12 marker is refused at 1.25 and stays refused at 1.30, so
-        the small-marker limit is a property of the shape and colour rules
-        rather than of how far the ring scan reaches. The sweep above starts
-        at 13 because that is the smallest radius any multiple can find; 12 is
-        below the size limit entirely.
+        This used to assert that a radius-12 marker was refused at every ring
+        multiple, and read that as the shape and colour rules holding the
+        line. The size-aware shape ceiling moved that line: a radius-12 marker
+        is a near-perfect small circle and now passes on shape, so what refuses
+        it - or admits it - is the area bound.
+
+        Asserted in both directions, because "refused" alone would also be true
+        if the ring search had quietly broken.
         """
         payload = synthetic.encode_png(synthetic.render_helipad(radius=12)[0])
         for multiple in (1.25, 1.30):
             settings = dataclasses.replace(DEFAULTS, ring_search_multiple=multiple)
-            assert not detect_helipad(payload, settings).found, (
-                f"a radius-12 marker became findable at multiple {multiple}: the size "
-                "limit moved and the README limits need updating"
+            found_at_multiple = detect_helipad(payload, settings).found
+            raised_area = dataclasses.replace(settings, min_contour_area=2_000)
+            assert not detect_helipad(payload, raised_area).found, (
+                f"the area bound no longer refuses a radius-12 marker at {multiple}"
+            )
+            assert found_at_multiple, (
+                f"a radius-12 marker was refused at multiple {multiple} even with the "
+                "shipped area bound; the ring search may have stopped reaching it"
             )
 
     @pytest.mark.parametrize("multiple", [1.0000001, 1.001, 1.25, 3.0])

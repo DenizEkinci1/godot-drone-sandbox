@@ -1,4 +1,4 @@
-[gd_scene load_steps=35 format=3]
+[gd_scene load_steps=38 format=3]
 
 [ext_resource type="Script" path="res://scripts/session_controller.gd" id="1_session"]
 [ext_resource type="PackedScene" path="res://scenes/helipad.tscn" id="2_helipad"]
@@ -12,6 +12,9 @@
 [ext_resource type="Script" path="res://scripts/settings_menu.gd" id="10_settings_menu"]
 [ext_resource type="Script" path="res://scripts/detection_history.gd" id="11_history"]
 [ext_resource type="Script" path="res://scripts/detection_history_panel.gd" id="12_history_panel"]
+[ext_resource type="Script" path="res://scripts/landing_target_estimator.gd" id="13_landing_estimator"]
+[ext_resource type="Script" path="res://scripts/auto_landing_controller.gd" id="14_auto_landing"]
+[ext_resource type="Script" path="res://scripts/auto_landing_hud.gd" id="15_auto_landing_hud"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
 sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
@@ -359,6 +362,15 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
 script = ExtResource("8_signal_link")
 station_path = NodePath("../Helipad")
 
+[node name="LandingTargetEstimator" type="Node" parent="."]
+script = ExtResource("13_landing_estimator")
+
+[node name="AutoLandingController" type="Node" parent="."]
+script = ExtResource("14_auto_landing")
+estimator_path = NodePath("../LandingTargetEstimator")
+drone_path = NodePath("../Drone")
+detection_client_path = NodePath("../HUD/HelipadDetectionClient")
+
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("4_hud")
 
@@ -416,3 +428,8 @@ detection_client_path = NodePath("../HelipadDetectionClient")
 [node name="SettingsMenu" type="Control" parent="HUD"]
 script = ExtResource("10_settings_menu")
 settings_store_path = NodePath("../SettingsStore")
+
+[node name="AutoLandingHud" type="Control" parent="HUD"]
+script = ExtResource("15_auto_landing_hud")
+autopilot_path = NodePath("../../AutoLandingController")
+settings_menu_path = NodePath("../SettingsMenu")

@@ -133,9 +133,11 @@ scores what it sees - and are deliberately environment-variable-driven; see
 | `red_value_floor` | `60` | Below this brightness, a pixel is too dark to count as red |
 | `white_saturation_ceiling` | `70` | Above this saturation, a pixel is too coloured to count as white |
 | `white_value_floor` | `140` | Below this brightness, a pixel is too dark to count as white |
-| `min_contour_area` | `200` | Contours smaller than this (in pixels) are treated as noise, not scored |
-| `circularity_floor` | `0.88` | Roundness score is 0 at or below this |
-| `circularity_ideal` | `1.0` | Roundness score is 1 at or above this |
+| `min_contour_area` | `200` | Contours smaller than this (in pixels) are not scored. A detection rule, not only a work bound - see below |
+| `ellipse_deviation_base` | `0.008` | Size-independent part of the shape budget; carries compression noise |
+| `ellipse_deviation_raster_slack` | `0.40` | Divided by the fitted ellipse's semi-minor axis; carries the pixel staircase, which grows as a fraction of a shrinking marker |
+| `ideal_deviation_fraction` | `0.55` | Fraction of that ceiling below which the shape scores full marks |
+| `max_elongation` | `2.0` | Longest-over-shortest axis of the fitted ellipse; effectively how far off-axis the marker is still found |
 | `white_ring_target` | `0.50` | Fraction of the ring outside the red core that must read white for full ring score |
 | `ring_search_multiple` | `1.25` | How far past the red core's radius the white rim is searched, and how far the reported box may grow |
 | `ring_floor_weight` | `0.30` | Minimum share of the roundness score a marker keeps even with no white ring at all |
@@ -147,6 +149,33 @@ The reasoning behind each value - what was measured, what was tried and
 rejected - is in the comments beside each field in `app/detector.py` and in
 `tests/test_detector.py`'s `TestTunablesGovernTheOutcome`, which pins that
 every one of them actually changes the outcome it claims to.
+
+### Viewing angle, and what bounds it
+
+The shape rule measures how far the contour strays from the ellipse fitted to
+it, not how close it is to a circle. That distinction is what lets the marker
+be found off-axis at all: a circle seen from an angle projects to an ellipse,
+so a circle-based measure reports how square-on the camera is rather than what
+it is looking at. Measured, the earlier one held to 20 degrees off vertical and
+died at 25; this one holds to about 60.
+
+Sixty is a deliberate stopping point, not a tuning accident. **An oblique circle
+and a genuine ellipse are the same image**, and no shape measure can separate
+them - measured, the red-ellipse negative fixture reads an elongation of 2.570
+and the real marker at 70 degrees reads 2.596. `max_elongation` is therefore a
+straight trade: raising it finds the marker from further off-axis and starts
+accepting elongated red objects, lowering it does the reverse.
+
+### Where the small end is decided
+
+`min_contour_area` is a detection rule, not just a cost control. The shape
+budget grows as 1/r to track a shrinking marker's own rasterisation noise, and
+the same allowance that lets a distant helipad through lets any small round red
+thing through with it: measured, a 7-pixel confetti dot scores a perfect 1.0
+once the area bound is lifted. That is not a defect to tune away - below a few
+pixels across, a dot really is a circle - so the area bound carries the rule at
+that end, and it is the number to change if small red objects start being
+reported.
 
 ## Detection backends
 

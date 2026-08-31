@@ -43,7 +43,25 @@ extends Node3D
 
 ## Downward tilt of the onboard camera relative to the drone, in degrees.
 ## Negative points the lens down, which is where a real drone camera looks.
-@export_range(-60.0, 30.0, 0.5) var fpv_pitch_degrees: float = -12.0
+## Adjustable in flight with the Up/Down arrow keys; the clamp here is what
+## actually bounds the runtime adjustment, not just the editor slider.
+@export_range(-89.0, 30.0, 0.5) var fpv_pitch_degrees: float = -12.0:
+	set(value):
+		# MIN/MAX_PITCH_DEGREES below are the actual runtime bound; kept in sync
+		# with the range above by hand, since export_range needs a literal.
+		fpv_pitch_degrees = clampf(value, MIN_PITCH_DEGREES, MAX_PITCH_DEGREES)
+
+## How fast the Up/Down arrow keys move fpv_pitch_degrees, in degrees per
+## second. Held rather than stepped, so the player can sweep smoothly from
+## level to straight down.
+@export_range(5.0, 180.0, 1.0) var pitch_adjust_speed_degrees: float = 40.0
+
+## Whether the arrow keys may aim the camera. Cleared while an automatic
+## landing is running, because this camera is what the landing's target
+## estimate is measured from: sweeping it mid-approach drags the target across
+## the ground or pushes the pad out of frame entirely. Set through
+## set_pitch_input_enabled() so there is one place that owns the lock.
+var _pitch_input_enabled: bool = true
 
 ## When false the rig stops capturing entirely. The feed still renders, so the
 ## panel keeps working; only the PNG buffer goes idle.
@@ -65,6 +83,11 @@ const MIN_BUFFER_FRAMES: int = 1
 const MAX_BUFFER_FRAMES: int = 64
 const MIN_FEED_SIDE: int = 16
 const MAX_FEED_SIDE: int = 1920
+## Kept a degree short of the poles rather than -90/90: a single-axis rotation
+## has no gimbal lock there, but floating point drift right at the pole is an
+## easy way to end up with a camera basis that is not quite orthonormal.
+const MIN_PITCH_DEGREES: float = -89.0
+const MAX_PITCH_DEGREES: float = 30.0
 ## Frames to let the viewport redraw after a resize before its texture is read.
 const FRAMES_AFTER_RESIZE: int = 2
 
@@ -95,6 +118,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	_apply_pitch_input(delta)
 	_sync_camera_pose()
 	_drain_encoded_frames()
 	if _frames_until_feed_is_drawn > 0:
@@ -113,6 +137,30 @@ func _process(delta: float) -> void:
 	# captures instead of firing a burst that would exceed the declared rate.
 	_seconds_since_capture = 0.0
 	_capture_in_background()
+
+
+## Reads the Up/Down arrow keys and sweeps fpv_pitch_degrees while either is
+## held. Up looks up (less downward tilt), Down looks down (more downward
+## tilt) - Down is what gets a helipad directly below the drone into frame.
+## Runs every frame, including headless and while capture is disabled, so the
+## angle is always live; only the capture itself is gated on capture_enabled.
+func _apply_pitch_input(delta: float) -> void:
+	if not _pitch_input_enabled:
+		return
+	var direction := Input.get_axis("fpv_pitch_down", "fpv_pitch_up")
+	if is_zero_approx(direction):
+		return
+	fpv_pitch_degrees += direction * pitch_adjust_speed_degrees * delta
+
+
+## Allows or forbids the player aiming this camera with the arrow keys.
+func set_pitch_input_enabled(enabled: bool) -> void:
+	_pitch_input_enabled = enabled
+
+
+## Whether the arrow keys currently aim this camera.
+func is_pitch_input_enabled() -> bool:
+	return _pitch_input_enabled
 
 
 ## Effective capture rate after clamping, in frames per second.

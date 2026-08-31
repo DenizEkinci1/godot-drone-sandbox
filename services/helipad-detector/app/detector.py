@@ -7,10 +7,20 @@ The pipeline is deliberately plain image processing, no learning of any kind:
 2. Close the mask morphologically so the H glyph and the anti-aliased edge do
    not fragment the ring into pieces.
 3. Take external contours and score each one on the two things the marker has
-   and most red objects do not: it is round, and it is ringed by white. Both
-   are factors, so either can refuse on its own. A width-to-height rule was
-   tried and dropped: measured across stretch ratios 1.0 to 2.0 it never
-   changed an outcome, because roundness already refuses everything it would.
+   and most red objects do not: it is elliptical, and it is ringed by white.
+   Both are factors, so either can refuse on its own, and an elongation bound
+   gates both.
+
+   Roundness is measured against the contour's FITTED ELLIPSE rather than its
+   minimum enclosing circle. That is what lets the marker be seen from an
+   angle: a circle viewed obliquely projects to an ellipse, and area over the
+   enclosing CIRCLE falls away as cos(view angle), so a circle-based measure
+   silently refuses a real marker past about 28 degrees off vertical. Area over
+   the fitted ellipse holds near 1.0 at any angle while still refusing shapes
+   that are not ellipses. An earlier note here said a width-to-height rule had
+   been dropped because roundness already refused everything it would - true of
+   the circle measure, and no longer true of this one, which is why the
+   elongation bound exists.
 4. Report the box of the connected red-and-white region the contour belongs
    to, so a rim of any thickness is covered without guessing how far to look.
    One bound keeps a surrounding surface out of it: the region may not reach
@@ -57,20 +67,100 @@ class DetectorSettings:
     white_value_floor: int = 140
 
     #: Contours smaller than this are noise rather than a marker.
+    #:
+    #: This is a DETECTION rule, not only a work bound, and it became one when
+    #: the shape ceiling was made size-aware. That ceiling grows as 1/r to
+    #: track a shrinking marker's rasterisation noise, and the same allowance
+    #: that lets a distant helipad through lets any small round red thing
+    #: through with it: measured, a 7-pixel confetti dot scores a perfect 1.0
+    #: once this bound is lifted, where the old angle-dependent roundness
+    #: refused it at 0.1668.
+    #:
+    #: That is not a defect to tune away. Below a few pixels across, a dot IS a
+    #: circle - there is no shape information left to tell it from a marker,
+    #: and any measure claiming otherwise would be reading noise. So the size
+    #: bound carries the rule at that end, and it is the one number to change
+    #: if small red objects start being reported.
     min_contour_area: int = 200
-    #: Roundness scoring: 0 at the floor, 1 at the ideal. Roundness is the
-    #: contour's area over the area of its minimum enclosing circle, which is
-    #: an area measure and therefore stable under rasterisation. Measured: the
-    #: real marker holds 0.954 to 0.994 across resizes from full size down to
-    #: a tenth and JPEG down to quality 10, while a hexagon reads 0.824 and a
-    #: square 0.637. The ideal is a perfect circle so the score spreads across
-    #: the range real markers occupy instead of saturating, which is what gives
-    #: the confidence threshold something to decide.
-    #: The perimeter form 4*pi*A/P^2 was tried first and rejected:
-    #: it wandered 0.839 to 0.904 on the same frames, within 0.012 of the
-    #: hexagon, because perimeter is dominated by the staircase of the raster.
-    circularity_floor: float = 0.88
-    circularity_ideal: float = 1.0
+    #: How far the contour may stray from the ellipse fitted to it, as the
+    #: standard deviation of its points' radii measured in that ellipse's own
+    #: frame. A perfect ellipse reads 0; the score is 1 at or below
+    #: `ideal_ellipse_deviation` and 0 at or above this ceiling.
+    #:
+    #: This replaced an area-over-enclosing-circle measure, for one reason: a
+    #: circle seen from an angle projects to an ellipse, and area over the
+    #: enclosing CIRCLE falls away as cos(view angle). That measure was really
+    #: reporting how square-on the camera was, and refused a perfectly good
+    #: marker past about 28 degrees off vertical whatever its shape - measured,
+    #: it held at 20 degrees and died at 25.
+    #:
+    #: Area over the FITTED ellipse fixes the angle dependence but is far too
+    #: blunt to keep the shape rule: measured, a hexagon fills its own fitted
+    #: ellipse to 0.9706 and a disc to 0.9999, so almost any convex blob passes.
+    #: Deviation from the fitted ellipse's OUTLINE separates them properly and
+    #: is still angle-invariant, because it is computed in the fitted ellipse's
+    #: own coordinates. Measured: the real marker holds 0.0017 to 0.0047 across
+    #: 0 to 70 degrees off vertical, while a hexagon reads 0.0440, a square
+    #: 0.1066 and a bar 0.1000 - a nine-fold margin between the marker at its
+    #: worst and the nearest non-marker.
+    #: The bound is not a constant, because the deviation of a REAL marker is
+    #: not one either: it is rasterisation noise, and a pixel staircase is a
+    #: fixed number of pixels however large the shape is, so as a fraction of
+    #: the radius it falls as 1/r. Measured across a 21-fold size range, the
+    #: marker's deviation times its semi-minor axis holds at 0.24 to 0.31 while
+    #: the deviation itself moves from 0.0017 to 0.0257 - the same shape, read
+    #: 15 times "worse" purely by being smaller. A single constant ceiling
+    #: therefore has to choose between refusing distant markers and admitting
+    #: near hexagons, and a first attempt at 0.02 did exactly that, breaking
+    #: detection below about a fifth scale.
+    #:
+    #: A genuine non-ellipse does not behave that way: measured at the same
+    #: scales, a hexagon holds 0.0440 to 0.0495 and a square 0.1066 to 0.1067,
+    #: near enough size-independent, because the difference is shape rather
+    #: than sampling. So the ceiling is a constant plus a 1/r term, which
+    #: tracks the marker's noise floor and leaves the shapes behind.
+    ellipse_deviation_base: float = 0.008
+    #: Divided by the fitted ellipse's semi-minor axis in pixels. The constant
+    #: term above carries compression noise rather than sampling noise: JPEG at
+    #: quality 10 lifts a full-size marker from 0.0017 to 0.0050, three times
+    #: its clean reading, and a base tight enough to exclude that refused the
+    #: marker outright.
+    #:
+    #: 0.40 rather than the 0.32 first tried, because the real fixture is not
+    #: the worst case: the synthetic markers sawtooth at small radii, where the
+    #: pixel staircase is luck rather than a trend, and a radius-15 marker read
+    #: 0.394 where the fixture never passed 0.31. At 0.32 that one radius was
+    #: refused while 14 and 16 were found. Together the pair now holds every
+    #: synthetic radius from 12 to 29 and every measured state of the real
+    #: fixture - clean, downscaled to a fourteenth, and JPEG-crushed - while
+    #: still refusing the hexagon, square, bar, ellipse and confetti negatives.
+    ellipse_deviation_raster_slack: float = 0.40
+    #: Fraction of that ceiling below which the shape scores full marks. Set
+    #: from the smallest marker that must still be found: at a fourteenth scale
+    #: the marker reads 0.0226 against a ceiling of 0.0298, comfortably inside
+    #: it, but a low ideal puts that reading far down the ramp and the score
+    #: lands under the confidence threshold anyway. 0.55 keeps the ramp wide
+    #: enough to decide between shapes while leaving the smallest marker above
+    #: water; the ceiling, not this, is what refuses a non-ellipse.
+    ideal_deviation_fraction: float = 0.55
+    #: Longest-over-shortest axis of that fitted ellipse. This is the bound the
+    #: circle measure used to provide implicitly: once roundness stops falling
+    #: away with viewing angle, something else has to refuse a long red banner
+    #: ringed by white, which fills its own fitted ellipse just as well as a
+    #: disc does. It is a hard gate rather than a ramp, because every value
+    #: below it is a legitimate oblique view and should score full marks - a
+    #: circle seen from angle t reads 1/cos(t), so this is really a bound on
+    #: how oblique a view is accepted.
+    #:
+    #: 2.0 admits views out to about 60 degrees off vertical. It is not higher
+    #: because of a limit no amount of tuning removes: an oblique circle and a
+    #: genuine ellipse are the SAME IMAGE, and no shape measure can tell them
+    #: apart. Measured, the red-ellipse negative fixture reads 2.570 and the
+    #: real marker at 70 degrees reads 2.596 - indistinguishable. So this is a
+    #: straight trade between how far off-axis the marker is found and which
+    #: elongated red objects are refused, and 2.0 sits below the fixture while
+    #: still more than doubling the 28 degrees the old measure allowed.
+    max_elongation: float = 2.0
     #: Fraction of the annulus outside the red core that should read as white
     #: for the ring component to score 1.
     white_ring_target: float = 0.50
@@ -128,18 +218,37 @@ class DetectorSettings:
             problems.append(
                 f"ring_search_multiple must exceed 1.0, got {self.ring_search_multiple}"
             )
+        # Below 1.0 no ellipse can satisfy it, since the longest axis is never
+        # shorter than the shortest, so the detector would refuse every image
+        # including a perfect top-down marker.
+        if self.max_elongation < 1.0:
+            problems.append(
+                f"max_elongation must be at least 1.0, got {self.max_elongation}"
+            )
         if not 0.0 < self.white_ring_target <= 1.0:
             problems.append(
                 f"white_ring_target must be above 0 and at most 1, got {self.white_ring_target}"
             )
-        for name in ("circularity_floor", "circularity_ideal"):
+        for name in ("ideal_deviation_fraction",):
             value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
                 problems.append(f"{name} must be between 0 and 1, got {value}")
-        if self.circularity_ideal <= self.circularity_floor:
+        # At a fraction of 1.0 the ideal and the ceiling coincide, every shape
+        # scores either 1 or 0, and the confidence threshold has nothing left
+        # to decide - so the ramp has to have some width.
+        if not 0.0 < self.ideal_deviation_fraction < 1.0:
             problems.append(
-                "circularity_ideal must exceed circularity_floor, got "
-                f"{self.circularity_ideal} and {self.circularity_floor}"
+                "ideal_deviation_fraction must be between 0 and 1 exclusive, got "
+                f"{self.ideal_deviation_fraction}"
+            )
+        if self.ellipse_deviation_base < 0.0:
+            problems.append(
+                f"ellipse_deviation_base must not be negative, got {self.ellipse_deviation_base}"
+            )
+        if self.ellipse_deviation_raster_slack < 0.0:
+            problems.append(
+                "ellipse_deviation_raster_slack must not be negative, got "
+                f"{self.ellipse_deviation_raster_slack}"
             )
         for name in (
             "red_saturation_floor", "red_value_floor",
@@ -396,22 +505,52 @@ def _score_contour(
     # core_radius above zero. The arcLength call that used to sit here was a
     # leftover of the rejected perimeter metric - nothing read its value but
     # its own impossible guard.
-    (_centre_x, _centre_y), enclosing_radius = cv2.minEnclosingCircle(contour)
-    # Area over the area of the smallest circle that contains the contour.
-    # An area measure survives rasterisation; a perimeter measure does not.
-    circularity = float(area / (np.pi * enclosing_radius * enclosing_radius))
     # boundingRect of a non-empty contour is at least 1x1.
     x, y, width, height = cv2.boundingRect(contour)
     aspect = width / height
 
+    ellipse = _fit_ellipse(contour)
+    if ellipse is None:
+        # Too few distinct points to fit an ellipse to. Nothing that small is a
+        # marker, and guessing a shape from four points would be inventing one.
+        return None
+    (ellipse_centre, ellipse_axes, _rotation) = ellipse
+    # fitEllipse returns a rotated rect whose width and height come in no
+    # guaranteed order, so which one is the major axis is decided here rather
+    # than assumed from the tuple position.
+    minor_axis = float(min(ellipse_axes))
+    major_axis = float(max(ellipse_axes))
+    if minor_axis <= 0.0:
+        # A fit collapsed onto a line has no interior to score.
+        return None
+    # Area over the area of the ellipse fitted to the contour. An area measure
+    # survives rasterisation; a perimeter measure does not. Unlike the
+    # enclosing-circle form this replaced, it does not fall away with viewing
+    # angle, because a filled circle seen from an angle is a filled ellipse.
+    deviation = _ellipse_deviation(contour, ellipse)
+    elongation = float(major_axis / minor_axis)
+
     centre = (x + width / 2.0, y + height / 2.0)
     core_radius = float(np.sqrt(area / np.pi))
-    ring_ratio = _white_ring_ratio(whites, centre, core_radius, settings)
+    ring_ratio = _white_ring_ratio(whites, ellipse, centre, core_radius, settings)
     marker_box, box_is_red_core = _marker_region_box(
         regions, (x, y, width, height), core_radius, settings
     )
 
-    circularity_score = _ramp(circularity, settings.circularity_floor, settings.circularity_ideal)
+    # The ceiling tracks the marker's own rasterisation noise, which falls as
+    # 1/r, so a distant marker is judged against the noise a marker that size
+    # actually has rather than against a constant set by a close one.
+    deviation_ceiling = (
+        settings.ellipse_deviation_base
+        + settings.ellipse_deviation_raster_slack / (minor_axis / 2.0)
+    )
+    # Inverted ramp: a LOWER deviation is a better ellipse, so the ideal is the
+    # small end and the ceiling is where the score reaches zero.
+    shape_score = _ramp(
+        -deviation,
+        -deviation_ceiling,
+        -deviation_ceiling * settings.ideal_deviation_fraction,
+    )
     ring_score = min(1.0, ring_ratio / settings.white_ring_target)
 
     # Both rules are factors, so either can refuse on its own. A red disc with
@@ -423,17 +562,24 @@ def _score_contour(
     # own. The range is asserted across every fixture rather than defended by
     # unreachable code.
     ring_factor = settings.ring_floor_weight + (1.0 - settings.ring_floor_weight) * ring_score
-    confidence = float(circularity_score * ring_factor)
+    # A hard gate, not a factor to be averaged away: every elongation below the
+    # bound is a legitimate oblique view of a disc and keeps full marks, and
+    # everything above it is refused outright however white its surroundings.
+    elongation_ok = elongation <= settings.max_elongation
+    confidence = float(shape_score * ring_factor) if elongation_ok else 0.0
 
     return Detection(
         found=confidence >= settings.confidence_threshold,
         box=marker_box,
         confidence=confidence,
         scores={
-            "circularity": round(circularity, 4),
+            "ellipse_deviation": round(deviation, 5),
+            "deviation_ceiling": round(deviation_ceiling, 5),
+            "elongation": round(elongation, 4),
+            "elongation_ok": elongation_ok,
             "aspect": round(aspect, 4),
             "white_ring_ratio": round(ring_ratio, 4),
-            "circularity_score": round(circularity_score, 4),
+            "shape_score": round(shape_score, 4),
             "ring_score": round(ring_score, 4),
             "ring_factor": round(ring_factor, 4),
             # True when the surroundings forced the box back to the red core,
@@ -446,30 +592,110 @@ def _score_contour(
 def _ramp(value: float, floor: float, ideal: float) -> float:
     """0 at or below the floor, 1 at or above the ideal, linear between.
 
-    ideal > floor is guaranteed: the settings validate circularity_ideal above
-    circularity_floor, and that pair is this function's only call site.
+    ideal > floor is guaranteed: the settings validate ideal_ellipse_deviation
+    below max_ellipse_deviation, and the sole call site negates both so the
+    smaller deviation becomes the larger - and therefore the ideal - value.
     """
     return float(min(1.0, max(0.0, (value - floor) / (ideal - floor))))
 
 
+def _fit_ellipse(contour: np.ndarray):
+    """The ellipse OpenCV fits to this contour, or None when it cannot.
+
+    fitEllipse needs five points and refuses a degenerate spread; both are
+    reported as an exception rather than a sentinel, and both mean the same
+    thing here - there is not enough shape present to call this a marker.
+    """
+    if len(contour) < 5:
+        return None
+    try:
+        return cv2.fitEllipse(contour)
+    except cv2.error:
+        return None
+
+
+def _ellipse_deviation(contour: np.ndarray, ellipse) -> float:
+    """How far the contour strays from the outline of its own fitted ellipse.
+
+    Every contour point is mapped into the ellipse's frame and its radius
+    measured there, where a point exactly on the ellipse reads 1.0. The spread
+    of those radii is the answer: 0 for a true ellipse, and larger the less
+    elliptical the shape is.
+
+    Angle-invariant by construction, which is the point. The measurement lives
+    in the fitted ellipse's own coordinates, so foreshortening the shape
+    foreshortens the frame with it and the numbers do not move - measured, the
+    real marker holds 0.0017 to 0.0047 from straight down out to 70 degrees.
+    """
+    (centre, axes, rotation) = ellipse
+    semi_minor = float(min(axes)) / 2.0
+    semi_major = float(max(axes)) / 2.0
+    if semi_minor <= 0.0:
+        return float("inf")
+    # fitEllipse reports its angle against the FIRST of the two axes it
+    # returned. When that one is the minor axis the frame is a quarter turn
+    # from the major axis, and without this the deviation of an oblique marker
+    # is measured against a frame at right angles to the shape.
+    theta = np.radians(rotation if axes[0] <= axes[1] else rotation + 90.0)
+    cos_t = np.cos(theta)
+    sin_t = np.sin(theta)
+    points = contour.reshape(-1, 2).astype(np.float64)
+    dx = points[:, 0] - centre[0]
+    dy = points[:, 1] - centre[1]
+    # Into the ellipse frame, then normalised by each half-axis.
+    across = (dx * cos_t + dy * sin_t) / semi_minor
+    along = (-dx * sin_t + dy * cos_t) / semi_major
+    radii = np.sqrt(across * across + along * along)
+    return float(np.std(radii))
+
+
 def _white_ring_ratio(
     whites: np.ndarray,
+    ellipse,
     centre: tuple[float, float],
     core_radius: float,
     settings: DetectorSettings,
 ) -> float:
     """How white the annulus just outside the red core is.
 
+    Sampled along the marker's own fitted ellipse rather than along a circle.
+    Off-axis the white band is an ellipse too, and a circular scan of the same
+    mean radius cuts across it - inside the band on one axis and outside it on
+    the other - so it reads a fraction of the white that is actually there.
+    Scaling the fitted ellipse outward keeps every sample on the band whatever
+    angle the marker is seen from.
+
     This scores the colour rule only. Where the marker ends is a separate
     question, answered by the connected region rather than by how far this
     scan happens to reach.
     """
     height, width = whites.shape[:2]
-    limit = core_radius * settings.ring_search_multiple
-    # limit > core_radius follows from ring_search_multiple being validated
-    # above 1.0, so only the degenerate core is worth refusing.
+    (_ellipse_centre, axes, rotation) = ellipse
     if core_radius <= 1.0:
         return 0.0
+    # The centre comes from the bounding rect, not from the fitted ellipse.
+    # For an ellipse the two are the same point in principle and they agree to
+    # within half a pixel in practice - but the annulus is thin, and measured
+    # on a radius-22 marker that half pixel was enough to walk the samples off
+    # the white band and drop the ring reading from 1.0 to 0.1875. The ring
+    # tuning was calibrated against this centre; only the SHAPE is borrowed.
+    # The scan keeps the pixel radii it always used and borrows only the SHAPE
+    # of the fitted ellipse. The sampling ellipse is built to have the same
+    # area as a circle of core_radius and the same aspect as the fitted one, so
+    # seen from straight down - aspect 1 - both half-axes are core_radius and
+    # this is numerically the circular scan it replaced. Off-axis it stretches
+    # to follow the marker instead of cutting across it.
+    #
+    # Deriving the radius from the fitted ellipse's own half-axes was tried
+    # first and was wrong: those measure the red region's outer boundary while
+    # core_radius is its equivalent-area radius, and the two differ enough that
+    # the annulus landed in the wrong place and the ring read a fraction of the
+    # white that was there.
+    aspect = float(max(axes)) / max(float(min(axes)), 1e-6)
+    root_aspect = np.sqrt(aspect)
+    semi_major_unit = core_radius * root_aspect
+    semi_minor_unit = core_radius / root_aspect
+    limit = core_radius * settings.ring_search_multiple
     # Clamped so the annulus is always sampled at least once. Without this a
     # multiple close to 1.0 leaves the loop body unrun and every verdict turns
     # negative - which validation cannot prevent on its own, because how close
@@ -478,7 +704,19 @@ def _white_ring_ratio(
     best = 0.0
     radius = core_radius + step
     while radius <= limit:
-        best = max(best, _ring_white_ratio(whites, centre, radius, width, height))
+        scale = radius / core_radius
+        best = max(
+            best,
+            _ring_white_ratio(
+                whites,
+                centre,
+                semi_major_unit * scale,
+                semi_minor_unit * scale,
+                rotation,
+                width,
+                height,
+            ),
+        )
         radius += step
     return best
 
@@ -538,18 +776,30 @@ def _marker_region_box(
 def _ring_white_ratio(
     whites: np.ndarray,
     centre: tuple[float, float],
-    radius: float,
+    semi_major: float,
+    semi_minor: float,
+    rotation_degrees: float,
     width: int,
     height: int,
 ) -> float:
-    """Fraction of samples on a circle of this radius that are white."""
+    """Fraction of samples on this ellipse that are white.
+
+    Reduces to the circular scan it replaced when the two half-axes are equal,
+    which is the top-down case every existing fixture exercises.
+    """
     samples = 64
+    theta = np.radians(rotation_degrees)
+    cos_t = np.cos(theta)
+    sin_t = np.sin(theta)
     inside = 0
     white = 0
     for index in range(samples):
         angle = 2.0 * np.pi * index / samples
-        px = int(round(centre[0] + radius * np.cos(angle)))
-        py = int(round(centre[1] + radius * np.sin(angle)))
+        # Point on the axis-aligned ellipse, then rotated into place.
+        ex = semi_major * np.cos(angle)
+        ey = semi_minor * np.sin(angle)
+        px = int(round(centre[0] + ex * cos_t - ey * sin_t))
+        py = int(round(centre[1] + ex * sin_t + ey * cos_t))
         if px < 0 or py < 0 or px >= width or py >= height:
             continue
         inside += 1

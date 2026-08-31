@@ -25,11 +25,73 @@ const REQUIRED_ACTIONS: Dictionary = {
 	"reset_drone": KEY_R,
 	"release_cursor": KEY_ESCAPE,
 	"toggle_settings": KEY_TAB,
+	"fpv_pitch_up": KEY_UP,
+	"fpv_pitch_down": KEY_DOWN,
+	"approve_landing": KEY_ENTER,
+	"cancel_landing": KEY_X,
 }
+
+
+## The README states how many validation commands this project has and how they
+## split between headless and windowed. Those three numbers had gone stale twice
+## before this check existed - the second time by incrementing already-wrong
+## figures rather than recounting - so they are now counted from the README's own
+## fenced commands instead of by hand.
+func _readme_command_count_failures() -> Array[String]:
+	var failures: Array[String] = []
+	var file := FileAccess.open("res://README.md", FileAccess.READ)
+	if file == null:
+		return ["README.md could not be read to check its command counts"]
+	var text := file.get_as_text()
+	file.close()
+
+	var commands := RegEx.create_from_string(
+		"bash tools/godot\\.sh (--headless )?--path \\. --script res://tests/[a-z_]+\\.gd"
+	)
+	var total := 0
+	var headless := 0
+	for match in commands.search_all(text):
+		total += 1
+		if not match.get_string(1).is_empty():
+			headless += 1
+
+	# The counter above compares the README with itself. This compares it with
+	# the project: a documented command naming a script that no longer exists is
+	# a broken instruction whatever the totals say.
+	var named := RegEx.create_from_string("res://tests/([a-z_]+\\.gd)")
+	for match in named.search_all(text):
+		var script_path := "res://tests/%s" % match.get_string(1)
+		if not FileAccess.file_exists(script_path):
+			failures.append(
+				"README documents a command running %s, which does not exist" % script_path
+			)
+
+	var claim := RegEx.create_from_string(
+		"Toplam (\\d+) doğrulama komutu vardır; (\\d+)'i headless, (\\d+)"
+	)
+	var stated := claim.search(text)
+	if stated == null:
+		failures.append(
+			"README no longer states its validation command counts in the expected form, "
+			+ "so they cannot be checked against the commands it lists"
+		)
+		return failures
+	var claimed_total := int(stated.get_string(1))
+	var claimed_headless := int(stated.get_string(2))
+	var claimed_windowed := int(stated.get_string(3))
+	if claimed_total != total or claimed_headless != headless \
+			or claimed_windowed != total - headless:
+		failures.append(
+			"README claims %d validation commands (%d headless, %d windowed) but lists %d (%d headless, %d windowed)"
+			% [claimed_total, claimed_headless, claimed_windowed,
+				total, headless, total - headless]
+		)
+	return failures
 
 
 func _initialize() -> void:
 	var failures: Array[String] = []
+	failures.append_array(_readme_command_count_failures())
 
 	# This gate runs as a script itself. Re-parsing the running script - either
 	# through GDScript.reload() or through a CACHE_MODE_IGNORE load - crashes the
