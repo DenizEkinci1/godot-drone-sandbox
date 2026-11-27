@@ -1,7 +1,8 @@
-[gd_scene load_steps=12 format=3]
+[gd_scene load_steps=13 format=3]
 
 [ext_resource type="Script" path="res://scripts/drone_controller.gd" id="1_controller"]
 [ext_resource type="Script" path="res://scripts/fpv_camera_rig.gd" id="2_fpv_rig"]
+[ext_resource type="Script" path="res://scripts/lidar_sensor.gd" id="3_lidar"]
 
 [sub_resource type="CylinderShape3D" id="Shape_hull"]
 height = 0.3
@@ -106,3 +107,7 @@ margin = 0.2
 [node name="Camera3D" type="Camera3D" parent="CameraBoom"]
 current = true
 fov = 72.0
+
+[node name="LidarSensor" type="Node3D" parent="." groups=["lidar_sensor"]]
+script = ExtResource("3_lidar")
+
