@@ -28,6 +28,9 @@ const REQUIRED_ACTIONS: Dictionary = {
 	"fpv_pitch_up": KEY_UP,
 	"fpv_pitch_down": KEY_DOWN,
 	"cancel_landing": KEY_X,
+	# The LiDAR trigger. One key, two meanings: a tap scans once, holding it
+	# keeps the scanner turning. Pinned like the rest so a rebind is named.
+	"lidar_scan": KEY_L,
 	# One key per selectable pad. Pinned individually rather than generated in
 	# a loop so a missing or misbound single key is named in the failure.
 	"select_target_1": KEY_1,
