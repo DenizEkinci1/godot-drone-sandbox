@@ -1,4 +1,4 @@
-[gd_scene load_steps=68 format=3]
+[gd_scene load_steps=70 format=3]
 
 [ext_resource type="Script" path="res://scripts/session_controller.gd" id="1_session"]
 [ext_resource type="PackedScene" path="res://scenes/helipad.tscn" id="2_helipad"]
@@ -16,6 +16,8 @@
 [ext_resource type="Script" path="res://scripts/auto_landing_controller.gd" id="14_auto_landing"]
 [ext_resource type="Script" path="res://scripts/auto_landing_hud.gd" id="15_auto_landing_hud"]
 [ext_resource type="Script" path="res://scripts/lidar_scan_input.gd" id="16_lidar_input"]
+[ext_resource type="Script" path="res://scripts/lidar_overlay.gd" id="17_lidar_overlay"]
+[ext_resource type="Script" path="res://scripts/lidar_panel.gd" id="18_lidar_panel"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
 sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
@@ -452,6 +454,10 @@ station_path = NodePath("../Helipad")
 [node name="LandingTargetEstimator" type="Node" parent="."]
 script = ExtResource("13_landing_estimator")
 
+[node name="LidarOverlay" type="Node3D" parent="."]
+script = ExtResource("17_lidar_overlay")
+sensor_path = NodePath("../Drone/LidarSensor")
+
 [node name="AutoLandingController" type="Node" parent="."]
 script = ExtResource("14_auto_landing")
 estimator_path = NodePath("../LandingTargetEstimator")
@@ -525,6 +531,10 @@ settings_menu_path = NodePath("../SettingsMenu")
 script = ExtResource("16_lidar_input")
 sensor_path = NodePath("../../Drone/LidarSensor")
 settings_menu_path = NodePath("../SettingsMenu")
+
+[node name="LidarPanel" type="Control" parent="HUD"]
+script = ExtResource("18_lidar_panel")
+overlay_path = NodePath("../../LidarOverlay")
 
 [node name="Building8" type="StaticBody3D" parent="Buildings"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -42, 6, -42)
