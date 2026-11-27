@@ -80,7 +80,10 @@ func _readme_command_count_failures() -> Array[String]:
 			)
 
 	var claim := RegEx.create_from_string(
-		"Toplam (\\d+) doğrulama komutu vardır; (\\d+)'i headless, (\\d+)"
+		# The suffix vowel follows the number in Turkish - 8'i but 9'u - so the
+		# pattern accepts any of them rather than pinning one and failing the
+		# gate the next time a count crosses into a different vowel.
+		"Toplam (\\d+) doğrulama komutu vardır; (\\d+)'[iıuü] headless, (\\d+)"
 	)
 	var stated := claim.search(text)
 	if stated == null:

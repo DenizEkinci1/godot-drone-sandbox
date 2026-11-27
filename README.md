@@ -505,7 +505,7 @@ güncellemek inişi pistin kenarına kaydırır.
 
 ## Doğrulama
 
-Toplam 15 doğrulama komutu vardır; 8'i headless, 7'si gerçek bir pencerede
+Toplam 17 doğrulama komutu vardır; 9'u headless, 8'i gerçek bir pencerede
 render alır. Hepsi gerçek Godot motorunu çalıştırır. Kanıt dosyaları
 `test-output/` altına yazılır. Bu üç sayı elle sayılmaz:
 `tests/static_check.gd` aşağıdaki komutları sayar ve bu satırla
@@ -635,6 +635,30 @@ yüzden on dakika sürer:
 
 ```bash
 bash tools/godot.sh --path . --script res://tests/soak_probe.gd
+```
+
+### LiDAR nesne tespiti
+
+Drona monte dönen bir LiDAR her karede bir dilim tarar ve bir tam turu
+(16 kanal × 360 azimut = 5760 ışın) altı karede tamamlar — gerçek bir 10 Hz
+ünitenin tur süresi. `L` tuşuna kısa basmak bir tur ister, basılı tutmak sürekli
+tarar. Zemin düzlemi noktaların kendisinden kestirilip ayrılır, kalanı komşuluk
+ile kümelenir ve her küme için 3B kutu, mesafe ve boyut raporlanır. Çıktı
+etiketsizdir: kümeleme ışının çarptığı düğümün adını okumaz.
+
+Sensör, kümeleme ve tuş davranışı headless ölçülür; raycast bir render cihazı
+gerektirmediği için aynı poz aynı bulutu verir:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/lidar_unit_test.gd
+```
+
+HUD yerleşimi ve kare başına maliyet gerçek bir pencere ister. Headless 64×64
+bir viewport kullanır, bu da alta çapalı kontrolleri çökertir ve panelleri
+gizler; kare bütçesi de ancak gerçekten çizilen bir kareye karşı anlam taşır:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/lidar_scenario.gd
 ```
 
 Ölçüm yöntemi hakkında bir not: bu makinede ana döngü ekran tazeleme hızına
