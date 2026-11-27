@@ -386,12 +386,17 @@ func _a_response_that_lands_during_a_blackout_is_dropped() -> void:
 
 	var hits: Array[float] = []
 	var clears := 0
-	var on_hit := func(_box: Rect2i, confidence: float) -> void: hits.append(confidence)
-	var on_clear := func() -> void: clears += 1
-	client.detection_hit.connect(on_hit)
-	client.detection_clear.connect(on_clear)
+	# One signal now carries the whole set, so a hit is a non-empty publication
+	# and a clear is an empty one.
+	var on_update := func(detections: Array) -> void:
+		if detections.is_empty():
+			clears += 1
+			return
+		hits.append(float(detections[0].confidence))
+	client.detections_updated.connect(on_update)
 
 	var body := JSON.stringify({
+		"target_class_name": "helipad",
 		"found": true,
 		"box": {"x": 10, "y": 20, "width": 30, "height": 40},
 		"confidence": 0.93,
@@ -414,8 +419,7 @@ func _a_response_that_lands_during_a_blackout_is_dropped() -> void:
 		not client._request_in_flight,
 		"_request_in_flight = %s" % client._request_in_flight)
 
-	client.detection_hit.disconnect(on_hit)
-	client.detection_clear.disconnect(on_clear)
+	client.detections_updated.disconnect(on_update)
 	link.disconnect("blackout_changed", client._on_link_blackout_changed)
 	client.queue_free()
 	link.queue_free()
@@ -1729,7 +1733,7 @@ func _one_continuous_sighting_is_one_entry() -> void:
 	var client: Node = pair[1]
 
 	for i in range(25):
-		client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.5)
+		client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.5)])
 	_check("twenty_five_consecutive_hits_make_one_entry",
 		history.call("get_entry_count") == 1,
 		"entry count = %d after 25 hits" % history.call("get_entry_count"))
@@ -1739,8 +1743,8 @@ func _one_continuous_sighting_is_one_entry() -> void:
 
 	# Losing the target and finding it again is a second sighting, not more of
 	# the first.
-	client.detection_clear.emit()
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.5)
+	client.detections_updated.emit([])
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.5)])
 	_check("reacquiring_after_a_clear_opens_a_second_entry",
 		history.call("get_entry_count") == 2,
 		"entry count = %d" % history.call("get_entry_count"))
@@ -1748,7 +1752,7 @@ func _one_continuous_sighting_is_one_entry() -> void:
 	# A blackout also ends a sighting: the picture stopped arriving, so what was
 	# being tracked is no longer being seen.
 	client.detection_unreachable.emit("link_down")
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.5)
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.5)])
 	_check("reacquiring_after_a_blackout_opens_a_third_entry",
 		history.call("get_entry_count") == 3,
 		"entry count = %d" % history.call("get_entry_count"))
@@ -1766,7 +1770,7 @@ func _an_entry_keeps_the_strongest_confidence_it_saw() -> void:
 	var client: Node = pair[1]
 
 	for confidence in [0.40, 0.93, 0.55, 0.61]:
-		client.detection_hit.emit(Rect2i(0, 0, 10, 10), confidence)
+		client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), confidence)])
 	var entry = history.call("get_entries")[0]
 	_check("the_entry_keeps_the_highest_confidence_not_the_last",
 		is_equal_approx(entry.best_confidence, 0.93),
@@ -1790,8 +1794,8 @@ func _the_history_never_grows_past_its_capacity() -> void:
 	# Each clear/hit pair is a distinct sighting, so this asks for 40 entries
 	# from a list that may hold 5.
 	for i in range(40):
-		client.detection_hit.emit(Rect2i(0, 0, 10, 10), float(i) / 100.0)
-		client.detection_clear.emit()
+		client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), float(i) / 100.0)])
+		client.detections_updated.emit([])
 	_check("the_history_stops_at_its_capacity",
 		history.call("get_entry_count") == 5,
 		"entry count = %d after 40 sightings with capacity 5" % history.call("get_entry_count"))
@@ -1825,13 +1829,13 @@ func _an_evicted_open_episode_does_not_swallow_the_next_sighting() -> void:
 	var client: Node = pair[1]
 	history.capacity = 1
 
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.10)
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.10)])
 	_check("the_first_sighting_is_open", bool(history.call("has_open_episode")),
 		"has_open_episode = %s" % history.call("has_open_episode"))
-	client.detection_clear.emit()
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.20)
-	client.detection_clear.emit()
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.30)
+	client.detections_updated.emit([])
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.20)])
+	client.detections_updated.emit([])
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.30)])
 	var entries: Array = history.call("get_entries")
 	_check("the_surviving_entry_is_the_newest_sighting",
 		entries.size() == 1 and entries[0].confidence_percent() == 30,
@@ -1869,7 +1873,7 @@ func _entries_are_stamped_with_mission_elapsed_time() -> void:
 	_check("the_mission_clock_advances_with_the_frames", after > before,
 		"elapsed %.4f -> %.4f" % [before, after])
 
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.5)
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.5)])
 	var entry = history.call("get_entries")[0]
 	_check("the_entry_is_stamped_from_the_mission_clock",
 		is_equal_approx(entry.started_seconds, after) or absf(entry.started_seconds - after) < 0.5,
@@ -1916,7 +1920,7 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 	# A sighting still in progress must appear at once. Asserted before any
 	# clear, because a clear also announces a change and would refresh the panel
 	# on its own - masking a hit that never announced itself.
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.11)
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.11)])
 	_check("an_open_sighting_is_rendered_before_it_ends",
 		_rendered_rows(panel).size() == 1,
 		"rendered %s while the sighting is still open" % str(_rendered_rows(panel)))
@@ -1927,15 +1931,15 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 	# A sighting that improves while it is still open must repaint: the row
 	# reports the best look so far, so a better one has to reach the screen
 	# rather than waiting for the sighting to end.
-	client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.64)
+	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.64)])
 	_check("an_improving_open_sighting_updates_on_screen",
 		_rendered_rows(panel).size() == 1 and str(_rendered_rows(panel)[0]).contains("%64"),
 		"rendered %s after improving 0.11 to 0.64" % str(_rendered_rows(panel)))
-	client.detection_clear.emit()
+	client.detections_updated.emit([])
 
 	for confidence in [0.22, 0.33]:
-		client.detection_hit.emit(Rect2i(0, 0, 10, 10), confidence)
-		client.detection_clear.emit()
+		client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), confidence)])
+		client.detections_updated.emit([])
 	var lines: Array = panel.call("get_visible_lines")
 	# Read off the actual Labels, not only the helper. get_visible_lines() is a
 	# pure read of the history, so asserting it alone would pass even if the
@@ -1982,8 +1986,8 @@ func _the_panel_recycles_its_rows_instead_of_rebuilding_them() -> void:
 	var nodes_before := panel.get_child_count()
 	var descendants_before := _count_descendants(panel)
 	for i in range(200):
-		client.detection_hit.emit(Rect2i(0, 0, 10, 10), 0.5)
-		client.detection_clear.emit()
+		client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.5)])
+		client.detections_updated.emit([])
 	await process_frame
 	var descendants_after := _count_descendants(panel)
 	_check("two_hundred_sightings_add_no_nodes_to_the_panel",
@@ -2036,7 +2040,7 @@ func _the_shipped_scene_records_and_shows_history() -> void:
 		panel._history == history,
 		"panel._history = %s" % str(panel._history))
 
-	client.detection_hit.emit(Rect2i(4, 5, 6, 7), 0.87)
+	client.detections_updated.emit([_detection(Rect2i(4, 5, 6, 7), 0.87)])
 	await process_frame
 	var lines: Array = panel.call("get_visible_lines")
 	_check("a_hit_in_the_shipped_scene_reaches_the_panel",
@@ -2109,3 +2113,20 @@ func _press_toggle_key() -> bool:
 	root.push_input(release)
 	await process_frame
 	return handled
+
+
+## Builds one entry of the set HelipadDetectionClient publishes.
+##
+## The client's own inner class rather than a stand-in, so these tests exercise
+## the same object the shipped consumers read - a Dictionary would not, since
+## GDScript has no dot access for one and every consumer reads .box/.confidence.
+func _detection(
+	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
+) -> Object:
+	# track_id defaults to the number, which gives each number one stable
+	# identity for the whole of a case - what these tests mean when they report
+	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
+	# different pad, passes a different track_id explicitly.
+	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
+		box, confidence, number, number if track_id < 0 else track_id
+	)

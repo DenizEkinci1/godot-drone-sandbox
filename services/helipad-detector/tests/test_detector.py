@@ -29,6 +29,7 @@ from app.detector import (
     ImageDecodeError,
     declared_dimensions,
     detect_helipad,
+    detect_helipad_group,
 )
 from tests import synthetic
 
@@ -1237,3 +1238,127 @@ class TestTunablesGovernTheOutcome:
         tiny = dataclasses.replace(DEFAULTS, max_decoded_pixels=1_000)
         with pytest.raises(ImageDecodeError, match="declares 480 by 480"):
             detect_helipad(payload, tiny)
+
+class TestEveryMarkerInTheFrameIsReported:
+    """The multi-target contract: one detection per marker, not just the best.
+
+    Scoring is deliberately untested here - it is the same single pass over the
+    same contours these tests have always exercised. What is new, and what
+    these cover, is that the pass stopped discarding every candidate but one.
+    """
+
+    @pytest.mark.parametrize(
+        "label, markers",
+        [
+            ("two", [((220, 220), 100), ((660, 260), 70)]),
+            ("three", [((200, 200), 90), ((650, 250), 60), ((300, 680), 110)]),
+            (
+                "four",
+                [((200, 200), 90), ((650, 250), 60), ((300, 680), 110), ((700, 700), 75)],
+            ),
+        ],
+    )
+    def test_every_whole_marker_is_found_with_a_box_that_overlaps_its_own(
+        self, label, markers
+    ):
+        image, grounds = synthetic.render_helipads(markers)
+        group = detect_helipad_group(synthetic.encode_png(image))
+
+        assert len(group.found) == len(grounds), (
+            f"{label}: expected {len(grounds)} detections, got "
+            f"{[(round(d.confidence, 4), d.box) for d in group.found]}"
+        )
+        # Each ground-truth marker is matched by exactly one reported box.
+        for ground in grounds:
+            overlapping = [
+                detection
+                for detection in group.found
+                if _iou(ground, detection) >= MIN_IOU
+            ]
+            assert len(overlapping) == 1, (
+                f"{label}: marker {ground.as_tuple()} matched {len(overlapping)} "
+                f"boxes, expected exactly one"
+            )
+
+    def test_detections_are_ranked_strongest_first(self):
+        """Radii chosen so the three markers actually score differently.
+
+        The first version of this used three large markers, which all score
+        exactly 1.0 - and against equal keys a stable sort gives the same order
+        ascending or descending, so the check passed with the ordering
+        reversed. These radii were measured: 110 scores 1.000000, 28 scores
+        0.979140 and 18 scores 0.829120. Confidence is not monotonic in radius
+        here (the detector's own notes call the small-radius behaviour a
+        sawtooth), which is exactly why they are measured rather than assumed,
+        and why the precondition below is asserted rather than trusted.
+        """
+        image, _grounds = synthetic.render_helipads(
+            [((200, 200), 110), ((650, 220), 28), ((300, 680), 18)]
+        )
+        group = detect_helipad_group(synthetic.encode_png(image))
+        confidences = [detection.confidence for detection in group.found]
+        assert len(set(confidences)) == len(confidences), (
+            "the fixture no longer separates its markers by confidence, so this "
+            f"check cannot see an ordering change: {confidences}"
+        )
+        assert confidences == sorted(confidences, reverse=True), confidences
+
+    def test_the_best_answer_is_one_of_the_reported_detections(self):
+        """The two halves of the answer describe the same image.
+
+        best is the strongest candidate whatever its confidence, and found is
+        everything above the threshold. When anything was found at all, the
+        first must be among the second - otherwise the headline answer would
+        name a marker the detection list does not contain.
+        """
+        image, _grounds = synthetic.render_helipads(
+            [((220, 220), 100), ((660, 260), 70), ((320, 690), 85)]
+        )
+        group = detect_helipad_group(synthetic.encode_png(image))
+        assert group.best.found
+        assert group.best.box in [detection.box for detection in group.found]
+
+    def test_a_frame_with_one_marker_reports_exactly_one(self):
+        """The single-marker case is not a special case; it is n=1."""
+        image, ground = synthetic.render_helipad()
+        group = detect_helipad_group(synthetic.encode_png(image))
+        assert len(group.found) == 1
+        assert _iou(ground, group.found[0]) >= MIN_IOU
+
+    def test_a_frame_with_no_marker_reports_nothing_found(self):
+        group = detect_helipad_group(
+            synthetic.encode_png(synthetic.render_red_disc_without_white())
+        )
+        assert group.found == []
+        assert group.best.found is False
+
+    def test_negatives_beside_a_real_marker_are_not_reported(self):
+        """A marker sharing the frame with refusable red shapes.
+
+        The multi-target path must not become a way for shapes the single-best
+        path always refused to arrive after all - it reports everything ABOVE
+        the threshold, which is not the same as everything it scored.
+        """
+        image, grounds = synthetic.render_helipads([((220, 220), 100)])
+        bar = synthetic.render_red_bar(size=(900, 900))
+        # Paste the bar's red pixels into the lower half, clear of the marker.
+        image[560:760, 200:700] = bar[140:340, :500]
+        group = detect_helipad_group(synthetic.encode_png(image))
+        assert len(group.found) == len(grounds), (
+            f"a refusable shape was reported alongside the marker: "
+            f"{[(round(d.confidence, 4), d.box) for d in group.found]}"
+        )
+
+    def test_detect_helipad_still_answers_exactly_as_before(self):
+        """The original entry point is unchanged, including on a busy frame.
+
+        detect_helipad is now a wrapper over the group call, so this pins that
+        the wrapper returns the same single answer the old loop did rather than,
+        say, the first detection in the list.
+        """
+        image, _grounds = synthetic.render_helipads(
+            [((200, 200), 110), ((650, 250), 45), ((300, 680), 70)]
+        )
+        data = synthetic.encode_png(image)
+        assert detect_helipad(data).as_dict() == detect_helipad_group(data).best.as_dict()
+

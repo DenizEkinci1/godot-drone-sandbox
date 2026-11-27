@@ -67,12 +67,31 @@ curl -s -F "file=@tests/fixtures/helipad_top_down.png;type=image/png" \
 {
   "found": true,
   "box": { "x": 475, "y": 195, "width": 330, "height": 330 },
-  "confidence": 0.9487
+  "confidence": 1.0,
+  "target_class_name": "helipad",
+  "detections": [
+    { "class_name": "helipad", "confidence": 1.0, "box": { "x": 475, "y": 195, "width": 330, "height": 330 } }
+  ]
 }
 ```
 
 This exact response is reproducible against the committed fixture; it is not
 a hypothetical example.
+
+`target_class_name` is the class THIS service treats as its landing target:
+`helipad` for the classical backend, and whatever `YOLO_TARGET_CLASS_NAME` is
+set to for the YOLO one. It is always present. A client must filter on it
+rather than on a constant of its own - the value is configurable here, so a
+client that assumed it got it wrong in both directions: it offered a bus as a
+landing pad when the service was aimed elsewhere, and once that was filtered
+out it showed nothing at all against a service correctly reporting a find.
+
+`found`/`box`/`confidence` describe the single strongest candidate, exactly as
+they always have. `detections` lists every marker that cleared
+`confidence_threshold`, strongest first - one entry here because the fixture
+holds one marker. A caller tracking several pads at once reads that array; one
+that only ever wanted the best answer keeps reading the three fields it always
+read, unchanged.
 
 ### A miss
 
@@ -82,8 +101,11 @@ curl -s -F "file=@tests/fixtures/chase_no_helipad.png;type=image/png" \
 ```
 
 ```json
-{ "found": false, "box": null, "confidence": 0.0 }
+{ "found": false, "box": null, "confidence": 0.0, "target_class_name": "helipad", "detections": [] }
 ```
+
+`detections` is present and empty rather than absent, so a caller never has to
+tell "no markers in this frame" apart from "this backend does not report them".
 
 `box` is `null` exactly when `found` is `false`, never a zero-sized or
 placeholder rectangle. `confidence` is always in `[0, 1]`; there is no
@@ -186,7 +208,7 @@ is `classical`.
 
 | Value | Behaviour |
 | --- | --- |
-| `classical` (default, or unset) | The OpenCV pipeline above. Unchanged by this feature: same response shape, same tuning, same tests. |
+| `classical` (default, or unset) | The OpenCV pipeline above. Same tuning and same scoring; it now reports every marker it finds rather than only the best one. |
 | `yolo` | Real [YOLOv8](https://docs.ultralytics.com/models/yolov8/) inference via the `ultralytics` package. |
 
 ```bash
@@ -216,16 +238,23 @@ this feature at all.
 
 ### Response shape: additive, backward compatible
 
-The classical backend's response is exactly what it always was -
-`{"found", "box", "confidence"}`, nothing more, still enforced by
-`tests/test_api.py`'s closed-three-field-contract test. The YOLO backend adds
-one field, only ever present for that backend:
+Both backends answer with the same five fields, so a consumer reads one shape
+regardless of which one is running. `found`/`box`/`confidence` continue to mean
+what they always meant - "was the one thing this service is looking for found,
+and where" - `target_class_name` says what that one thing IS for this
+deployment, and `detections` carries everything the answering backend saw.
+
+For the classical backend that is every red-and-white marker above
+`confidence_threshold`, each named `helipad`. For the YOLO backend it is every
+class the model reports, not only the configured target, so a stock pretrained
+model is useful for general detection immediately:
 
 ```json
 {
   "found": false,
   "box": null,
   "confidence": 0.0,
+  "target_class_name": "helipad",
   "detections": [
     { "class_name": "bus", "confidence": 0.8729, "box": { "x": 23, "y": 231, "width": 782, "height": 526 } },
     { "class_name": "person", "confidence": 0.8653, "box": { "x": 48, "y": 399, "width": 197, "height": 504 } }
@@ -371,14 +400,28 @@ bash tools/venv.sh python -m pytest -q
 # End-to-end: uvicorn as a real subprocess on a real port, driven over real
 # HTTP against every fixture, including the 400 paths. Not run through
 # pytest - it starts and stops an actual OS process. Writes
-# test-output/E2E1.json.
+# test-output/E2E1.json by default.
 bash tools/venv.sh python tests/e2e_live_service.py
 
-# End-to-end backend switch: the service started twice as real subprocesses
-# - once classical, once yolo - proving the classical path is byte-for-byte
-# unchanged, the yolo path returns real detections on a real photo, and a
+# The same run, writing somewhere else. Several tasks in this repository name
+# their primary scenario E2E1 and so write the same artifact; a caller that
+# needs its own says so, rather than racing them. The default above is left
+# alone because sealed contracts bind it.
+bash tools/venv.sh python tests/e2e_live_service.py \
+  --evidence-name MULTI-TARGET-E2E2.json --scenario-id E2E2
+
+# End-to-end backend switch: the service started four times as real
+# subprocesses - classical, yolo at its default target, yolo aimed at a
+# non-default class, and a misconfigured yolo - proving the classical path
+# answers exactly the five documented fields and leaks nothing beyond them, the
+# yolo path returns real detections on a real photo, the declared target
+# follows YOLO_TARGET_CLASS_NAME rather than being a constant, and a
 # misconfigured yolo backend fails the process to start rather than serving
-# requests. Also writes test-output/E2E1.json.
+# requests. It no longer claims the
+# classical response is byte-for-byte unchanged: the multi-target task added
+# `detections` to it, with sign-off, and this gate was rewritten to assert the
+# new shape. Writes test-output/E2E1.json by default; pass
+# --evidence-name to run it as a check without overwriting that artifact.
 bash tools/venv.sh python tests/e2e_backend_switch.py
 
 # Regression on the Godot project this service lives beside (run from the

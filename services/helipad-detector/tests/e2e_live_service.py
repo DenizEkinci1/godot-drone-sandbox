@@ -16,6 +16,7 @@ intersection over union per positive fixture, and the shutdown result.
 from __future__ import annotations
 
 import concurrent.futures
+import argparse
 import json
 import pathlib
 import signal
@@ -37,7 +38,16 @@ from app.detector import DetectorSettings  # noqa: E402
 from tests import synthetic  # noqa: E402
 
 FIXTURES_DIR = SERVICE_DIR / "tests" / "fixtures"
-EVIDENCE_PATH = SERVICE_DIR.parent.parent / "test-output" / "E2E1.json"
+EVIDENCE_DIR = SERVICE_DIR.parent.parent / "test-output"
+#: Default artifact name. Five sealed contracts in this repository bind
+#: test-output/E2E1.json, and four different commands write it:
+#: fpv_scenario.gd, helipad_detection_scenario.gd, e2e_backend_switch.py and
+#: this script. Every task so far has called its
+#: primary scenario E2E1. Only the helipad-detector contract is bound to what
+#: THIS script writes, so this default exists to keep that contract's own
+#: command reproducing exactly what it is bound to; --evidence-name lets any
+#: other caller stop racing the rest.
+DEFAULT_EVIDENCE_NAME = "E2E1.json"
 MIN_IOU = 0.5
 READY_TIMEOUT_SECONDS = 20.0
 SHUTDOWN_TIMEOUT_SECONDS = 10.0
@@ -251,6 +261,106 @@ def _check_concurrent_requests_do_not_leak_state(base_url: str, evidence: dict) 
     evidence["observed_layers"].append("persistence")
 
 
+
+def _check_several_markers_arrive_over_real_http(
+    client: httpx.Client, evidence: dict
+) -> None:
+    """Four markers in one frame, over the wire, as the Godot client sees it.
+
+    The unit suite already proves the detector finds all four. What only a live
+    process can show is that they survive the response model: every item is a
+    nested DetectionItem holding a nested BoxResponse, and a serialisation
+    mistake in that nesting would drop or flatten the array while every
+    in-process test kept passing.
+    """
+    image, grounds = synthetic.render_helipads(
+        [((200, 200), 90), ((650, 250), 60), ((300, 680), 110), ((700, 700), 75)]
+    )
+    record = _post(
+        client, synthetic.encode_png(image), "four_helipads.png", "image/png"
+    )
+    evidence["requests"]["four_helipads"] = record
+    body = record["response"] or {}
+    detections = body.get("detections")
+
+    _check(
+        "a_multi_marker_frame_is_answered",
+        record["status_code"] == 200 and body.get("found") is True,
+        f"status {record['status_code']}, response {body}",
+    )
+    _check(
+        "the_live_response_carries_a_detections_array",
+        isinstance(detections, list),
+        f"detections is {type(detections).__name__}: {detections!r}",
+    )
+    if not isinstance(detections, list):
+        return
+
+    _check(
+        "every_marker_in_the_frame_is_reported",
+        len(detections) == len(grounds),
+        f"{len(detections)} detections for {len(grounds)} markers: "
+        f"{[d.get('box') for d in detections]}",
+    )
+    _check(
+        "each_reported_marker_is_named_a_helipad",
+        all(item.get("class_name") == "helipad" for item in detections),
+        f"class names {[item.get('class_name') for item in detections]}",
+    )
+    # This scenario's declared coverage is "matching what the Godot client
+    # actually receives", and that client now refuses outright any response
+    # that does not say which class it was looking for. Without this check the
+    # service could stop declaring it and every gate here would stay green
+    # while the game went blind.
+    _check(
+        "the_live_response_declares_which_class_it_was_looking_for",
+        body.get("target_class_name") == "helipad"
+        and all(
+            item.get("class_name") == body.get("target_class_name")
+            for item in detections
+        ),
+        f"target_class_name: {body.get('target_class_name')!r}",
+    )
+
+    # Every ground-truth marker is matched by exactly one reported box, which is
+    # what "all of them" means - four boxes piled on one marker would satisfy a
+    # count on its own.
+    matched = []
+    for ground in grounds:
+        overlapping = [
+            item
+            for item in detections
+            if item.get("box")
+            and synthetic.intersection_over_union(
+                ground.as_tuple(),
+                (
+                    item["box"]["x"], item["box"]["y"],
+                    item["box"]["width"], item["box"]["height"],
+                ),
+            )
+            >= MIN_IOU
+        ]
+        matched.append(len(overlapping))
+    evidence["multi_marker_matches"] = matched
+    _check(
+        "each_marker_is_matched_by_exactly_one_reported_box",
+        matched == [1] * len(grounds),
+        f"matches per marker: {matched}",
+    )
+
+    # Ranking is deliberately NOT asserted here. Every marker in this fixture
+    # scores exactly 1.0, and against equal keys a stable sort is identical in
+    # both directions - the check would pass with the ordering reversed. The
+    # unit suite covers ranking properly, on radii measured to score
+    # differently (110 -> 1.000000, 28 -> 0.979140, 18 -> 0.829120). What this
+    # live request adds is that all four survive the response model at all.
+    _check(
+        "the_headline_answer_is_one_of_the_reported_detections",
+        body.get("box") in [item.get("box") for item in detections],
+        f"headline box {body.get('box')} against {[i.get('box') for i in detections]}",
+    )
+
+
 def _run(base_url: str, host: str, port: int, evidence: dict) -> None:
     truth = _ground_truth()
     settings = DetectorSettings()
@@ -285,6 +395,8 @@ def _run(base_url: str, host: str, port: int, evidence: dict) -> None:
             )
         else:
             _check("top_down_box_overlaps_ground_truth", False, "no box in response to measure")
+
+        _check_several_markers_arrive_over_real_http(client, evidence)
 
         for filename in ("chase_no_helipad.png", "fpv_panel_no_helipad.png"):
             record = _post(client, (FIXTURES_DIR / filename).read_bytes(), filename, "image/png")
@@ -347,13 +459,57 @@ def _reraise_as_system_exit(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
+def _actual_command() -> str:
+    """The invocation that produced this artifact, flags and all.
+
+    SCENARIO_COMMAND is the documented default; recording it unconditionally
+    would have every run claim to be the flagless one, so an artifact written
+    under --scenario-id E2E2 would name a command that writes E2E1.json
+    instead. A proof that names a different invocation is not proof of this
+    one.
+    """
+    flags = " ".join(sys.argv[1:])
+    return SCENARIO_COMMAND + (f" {flags}" if flags else "")
+
+
+def _requested_output() -> tuple[pathlib.Path, str]:
+    """Where to write, and under which scenario id.
+
+    Five sealed contracts across this repository all bind
+    test-output/E2E1.json, and four different commands write it - every
+    task so far has called its primary scenario E2E1. That is harmless while
+    each is run alone and actively harmful when they are not: in one full
+    regression sweep this script overwrote the Godot detection-bridge
+    scenario's artifact, and the record of why that scenario had failed was
+    gone before it could be read.
+
+    So a caller may ask for its own file. The default is untouched, because
+    changing it would mean the sealed contracts' own commands no longer
+    reproduce the artifacts they are bound to.
+    """
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument(
+        "--evidence-name",
+        default=DEFAULT_EVIDENCE_NAME,
+        help="artifact filename under test-output/ (default: E2E1.json)",
+    )
+    parser.add_argument(
+        "--scenario-id",
+        default="E2E1",
+        help="scenario id recorded in the artifact (default: E2E1)",
+    )
+    args = parser.parse_args()
+    return EVIDENCE_DIR / args.evidence_name, args.scenario_id
+
+
 def main() -> int:
+    output_path, scenario_id = _requested_output()
     signal.signal(signal.SIGTERM, _reraise_as_system_exit)
     evidence: dict = {
-        "scenario_id": "E2E1",
+        "scenario_id": scenario_id,
         "kind": "integrated-e2e",
         "baseline_id": BASELINE_ID,
-        "command": SCENARIO_COMMAND,
+        "command": _actual_command(),
         "real_runtime": True,
         "mock_only": False,
         "entrypoint": "uvicorn serving app.main:app as a real subprocess on an ephemeral local port, driven over HTTP by httpx",
@@ -457,13 +613,13 @@ def main() -> int:
     evidence["result"] = "PASS" if not _failures else "FAIL"
     evidence["exit_code"] = 0 if not _failures else 1
 
-    EVIDENCE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    EVIDENCE_PATH.write_text(json.dumps(evidence, indent=2))
-    print(f"wrote {EVIDENCE_PATH}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(evidence, indent=2))
+    print(f"wrote {output_path}")
 
     for failure in _failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    print(f"E2E1_RESULT={evidence['result']} checks={_checks} failures={len(_failures)}")
+    print(f"{scenario_id}_RESULT={evidence['result']} checks={_checks} failures={len(_failures)}")
     return 0 if not _failures else 1
 
 

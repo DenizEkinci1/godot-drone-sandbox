@@ -8,6 +8,11 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd
 ##
+## Writes test-output/E2E3.json plus E2E3-fpv-panel.png and
+## E2E3-main-view.png. A caller borrowing this gate as a regression check passes
+## `-- --evidence-name <name>.json` so it writes under its own name instead of
+## replacing the verdict sealed at the default one.
+##
 ## The PNG assertions are byte-level and come from the W3C specification: a
 ## datastream begins with the eight-byte signature, IHDR is its first chunk and
 ## IEND its last. "Produces a valid PNG buffer" is therefore checked, not
@@ -15,9 +20,76 @@ extends SceneTree
 
 const PNG_SIGNATURE: Array[int] = [137, 80, 78, 71, 13, 10, 26, 10]
 const EVIDENCE_DIR := "res://test-output"
-const EVIDENCE_PATH := EVIDENCE_DIR + "/E2E3.json"
-const PANEL_IMAGE_PATH := EVIDENCE_DIR + "/E2E3-fpv-panel.png"
-const MAIN_IMAGE_PATH := EVIDENCE_DIR + "/E2E3-main-view.png"
+## Default artifact name. The godot-drone-fpv contract binds
+## test-output/E2E3.json and reproduces it with this script's plain
+## command, so the default has to stay exactly that. This gate is also a member
+## of another contract's FG5, and a borrowed run that wrote here would replace
+## that contract's sealed verdict with its own - which is worse than a name
+## collision, because this is the member that fails intermittently, so the
+## replacement can be a FAIL standing where a PASS was sealed.
+const DEFAULT_EVIDENCE_NAME := "E2E3.json"
+const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Mirrors tests/helipad_detection_scenario.gd and the two Python scenarios, for
+## the same reason: a gate borrowing this script as a regression check must not
+## clobber the proof a sealed contract is bound to.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record.
+##
+## Defaults to E2E3, which is what the godot-drone-fpv contract binds. A run
+## told to write somewhere else is not that scenario and must not claim to be
+## it, or its artifact would credit its result to another contract's proof.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return "E2E3"
+
+
+## The invocation that produced this artifact, flags and all.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+## The result line's prefix.
+##
+## The flagless run keeps printing RENDER_FPV_RESULT, which is what the
+## godot-drone-fpv contract and every reader of its logs expect. A redirected
+## run announces the scenario it actually is, so its result cannot be read as
+## that contract's proof line - the convention tests/helipad_detection_scenario.gd
+## already follows.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return "RENDER_FPV"
+	return _requested_scenario_id()
+
+
+func _evidence_path() -> String:
+	return "%s/%s" % [EVIDENCE_DIR, _requested_evidence_name()]
+
+
+## Both PNGs follow the artifact name, so a redirected run leaves the sealed
+## E2E3-fpv-panel.png and E2E3-main-view.png alone too.
+func _screenshot_path(suffix: String) -> String:
+	return "%s/%s-%s.png" % [
+		EVIDENCE_DIR, _requested_evidence_name().get_basename(), suffix
+	]
+
 
 ## Frame-time budget the contract binds "no visible FPS loss" to.
 const MAX_FRAME_TIME_RATIO := 1.10
@@ -57,10 +129,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	_evidence["scenario_id"] = "E2E3"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "real-runtime"
 	_evidence["baseline_id"] = "BASELINE-FPV-RENDER"
-	_evidence["command"] = "bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd"
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
@@ -82,7 +154,7 @@ func _run() -> void:
 	var panel := main.get_node_or_null("HUD/FpvPanel") as Control
 	if rig == null or viewport == null or panel == null:
 		printerr("FAIL: the FPV rig or panel is missing from the assembled scene")
-		print("RENDER_FPV_RESULT=FAIL checks=0 failures=1")
+		print("%s_RESULT=FAIL checks=0 failures=1" % _result_label())
 		quit(1)
 		return
 
@@ -111,7 +183,8 @@ func _run() -> void:
 
 	for failure in _failures:
 		printerr("FAIL: %s" % failure)
-	print("RENDER_FPV_RESULT=%s checks=%d failures=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	quit(1 if _failures.size() > 0 else 0)
@@ -129,24 +202,44 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 
 	panel.visible = false
 	await _advance(4)
-	var screen_without_panel := await _grab_screen()
+	var screen_without_panel: Image = await _grab_screen()
 
 	panel.visible = true
 	await _advance(4)
-	var screen_with_panel := await _grab_screen()
-	var feed := viewport.get_texture().get_image()
+	var screen_with_panel: Image = await _grab_screen()
+	var feed: Image = viewport.get_texture().get_image()
+
+	# Every comparison below is pixel-for-pixel, which only means anything while
+	# the panel draws the feed at its own size. The shipped configuration does
+	# NOT have them equal - the panel is 480x270 on screen while the feed
+	# renders at 320x180, which is what a resolution setting separate from a
+	# panel size means - so this block matches them for its own duration and
+	# puts both back afterwards. Measuring the shipped mismatch instead would
+	# mean comparing a scaled image against an unscaled one and calling the
+	# resampling error a rendering fault.
+	var feed_was: Vector2i = rig.get("fpv_resolution")
+	var panel_was: Vector2i = panel.get("panel_size")
+	rig.set("fpv_resolution", panel_was)
+	# Re-taken with the panel HIDDEN, as the first pair was. Grabbing the
+	# "without panel" frame while it was still on screen made the main view and
+	# the feed compare identical, which read as the two cameras showing the same
+	# thing rather than as the frame being the wrong frame.
+	panel.visible = false
+	await _advance(4)
+	screen_without_panel = await _grab_screen()
+	panel.visible = true
+	await _advance(4)
+	screen_with_panel = await _grab_screen()
+	feed = viewport.get_texture().get_image()
 
 	var feed_rect := _feed_rect(panel)
-	# Every comparison below is pixel-for-pixel, which only means anything while
-	# the panel draws the feed at its own size. A deliberately mismatched
-	# configuration is supported and warned about by the rig, so say so once
-	# rather than failing eight comparisons with a size sentinel.
 	if feed_rect.size != viewport.size:
 		_check("panel_and_feed_are_the_same_size_for_pixel_comparison", false,
 			("panel draws %s from a %s feed, so the image is scaled and the pixel "
 			+ "comparisons in this block cannot run; set FpvPanel.panel_size and "
 			+ "FpvCameraRig.fpv_resolution to the same value") % [feed_rect.size, viewport.size])
 		panel.set("effect_enabled", effect_was_on)
+		rig.set("fpv_resolution", feed_was)
 		return
 	var panel_region := _crop(screen_with_panel, feed_rect)
 	var main_region := _crop(screen_without_panel, feed_rect)
@@ -228,8 +321,13 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	_evidence["distance_feed_to_main_view"] = feed_vs_main
 	_evidence["distance_effect_on_to_off"] = effect_distance
 
-	_save_image(effect_region, PANEL_IMAGE_PATH)
-	_save_image(screen_without_panel, MAIN_IMAGE_PATH)
+	_save_image(effect_region, _screenshot_path("fpv-panel"))
+	_save_image(screen_without_panel, _screenshot_path("main-view"))
+
+	# The shipped mismatch is put back, so nothing after this block measures a
+	# configuration this block invented.
+	rig.set("fpv_resolution", feed_was)
+	await _advance(4)
 
 
 ## Byte-level PNG validation against the W3C specification.
@@ -299,31 +397,75 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 
 	_check("buffer_never_exceeds_its_bound", rig.call("get_buffered_frame_count") == 3,
 		"buffer holds %d frames for a bound of 3" % rig.call("get_buffered_frame_count"))
+
+	# Distinctness over the BYTES, not the sizes: two different frames can encode
+	# to the same length, and "5 distinct sizes" was never the claim worth making.
 	var distinct := {}
 	for frame in captured:
-		distinct[frame.size()] = true
-	_check("captured_frames_are_distinguishable", distinct.size() > 1,
-		"%d distinct frame sizes across 5 captures; the eviction order is only "
-		% distinct.size() + "provable when consecutive frames differ")
+		distinct[Marshalls.raw_to_base64(frame)] = true
+	# ALL of them pairwise distinct, not merely "more than one". The checks below
+	# compare captures 3, 4 and 5 to the ring and captures 1 and 2 to its head, so
+	# any repeated pair among the five makes one of those comparisons vacuous.
+	# `distinct.size() > 1` was the first attempt and it does not hold: this gate's
+	# own artifact from the run that shipped it recorded
+	# distinct_captured_frames=3 with sizes [16960, 16766, 17202, 17202, 17202] -
+	# captures 3, 4 and 5 byte-identical, which are exactly the three compared -
+	# and the precondition passed anyway, so all three gated checks went green on
+	# identical bytes. The evidence was in the artifact the run produced; it was
+	# not read before the claim was written.
+	var distinguishable := distinct.size() == captured.size()
+	_check("captured_frames_are_distinguishable", distinguishable,
+		"%d of %d captures are distinct, across a drone that climbed 7.5 m and "
+		% [distinct.size(), captured.size()]
+		+ "yawed 45 degrees; the eviction order is only provable when every "
+		+ "compared frame differs")
 
-	var kept_the_newest := true
-	for offset in range(3):
-		if rig.call("get_buffered_frame", offset) != captured[2 + offset]:
-			kept_the_newest = false
-	_check("the_ring_keeps_the_three_newest_frames_in_order", kept_the_newest,
-		"buffered frames match captures 3, 4 and 5" if kept_the_newest else "buffered order does not match")
-	_check("the_oldest_frames_were_dropped",
-		rig.call("get_buffered_frame", 0) != captured[0]
-			and rig.call("get_buffered_frame", 0) != captured[1],
-		"the first two captures are no longer in the ring")
-	_check("latest_frame_is_the_last_capture",
-		rig.call("get_latest_frame") == captured[4],
-		"latest frame matches the fifth capture")
+	# PRECONDITION, not decoration. Every check below compares frames to each
+	# other, so on byte-identical frames each one passes for a reason that has
+	# nothing to do with the ring: the newest three "match" because everything
+	# matches everything. A frozen feed readback used to leave this test three
+	# trivial greens and one red, with the single honest check the only thing
+	# standing between a broken readback and a false PASS. Now an unprovable
+	# precondition fails the checks that depend on it, and says why.
+	if not distinguishable:
+		# Reports the measured distinct count, not a restatement of the capture
+		# count: "5 byte-identical frames" would be a guess at the shape of the
+		# failure, and a detail string is read on the strength of being a fact.
+		var why := (
+			"unprovable: %d captures produced only %d distinct frames, so this "
+			% [captured.size(), distinct.size()]
+			+ "comparison cannot distinguish the ring's contents"
+		)
+		_check("the_ring_keeps_the_three_newest_frames_in_order", false, why)
+		_check("the_oldest_frames_were_dropped", false, why)
+		_check("latest_frame_is_the_last_capture", false, why)
+	else:
+		var kept_the_newest := true
+		for offset in range(3):
+			if rig.call("get_buffered_frame", offset) != captured[2 + offset]:
+				kept_the_newest = false
+		_check("the_ring_keeps_the_three_newest_frames_in_order", kept_the_newest,
+			"buffered frames match captures 3, 4 and 5" if kept_the_newest else "buffered order does not match")
+		# Phrased as measurements, not verdicts. _check prints its detail on PASS
+		# and records it on FAIL, so "the first two captures are no longer in the
+		# ring" was a false sentence in the sealed artifact of every failing run -
+		# the mirror image of the PASS-side defect F11-06 fixed, and in the hunk
+		# that fix moved. A class swept for one phrasing is not a class swept.
+		var head: PackedByteArray = rig.call("get_buffered_frame", 0)
+		var head_index := captured.find(head)
+		_check("the_oldest_frames_were_dropped",
+			head != captured[0] and head != captured[1],
+			"ring[0] is capture %d of the five" % (head_index + 1))
+		var latest: PackedByteArray = rig.call("get_latest_frame")
+		_check("latest_frame_is_the_last_capture",
+			latest == captured[4],
+			"latest is capture %d of the five" % (captured.find(latest) + 1))
 
 	_evidence["ring_bound_under_test"] = 3
 	_evidence["ring_frames_after_five_captures"] = rig.call("get_buffered_frame_count")
 	_evidence["ring_bytes_after_five_captures"] = rig.call("get_buffered_byte_count")
 	_evidence["capture_frame_sizes"] = captured.map(func(f: PackedByteArray) -> int: return f.size())
+	_evidence["distinct_captured_frames"] = distinct.size()
 
 	rig.set("buffer_frame_count", original_bound)
 	rig.set("capture_enabled", capture_was_on)
@@ -391,7 +533,8 @@ func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubVi
 	# it has already landed this would silently degrade into proving nothing.
 	_check("the_ordering_check_runs_while_an_encode_is_in_flight",
 		rig.call("is_encode_in_flight"),
-		"the cadence encode was still running when the explicit capture arrived")
+		"cadence encode in flight when the explicit capture arrived: %s"
+		% str(rig.call("is_encode_in_flight")))
 	rig.call("capture_now")
 	rig.set_process(true)
 	await _advance(4)
@@ -743,7 +886,7 @@ func _write_evidence() -> bool:
 	if DirAccess.make_dir_recursive_absolute(directory) != OK and not DirAccess.dir_exists_absolute(directory):
 		printerr("evidence directory could not be created: %s" % directory)
 		return false
-	var path := ProjectSettings.globalize_path(EVIDENCE_PATH)
+	var path := ProjectSettings.globalize_path(_evidence_path())
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		printerr("evidence file could not be opened: error %d" % FileAccess.get_open_error())
@@ -756,10 +899,18 @@ func _write_evidence() -> bool:
 		return false
 	var round_trip = JSON.parse_string(written.get_as_text())
 	written.close()
-	if typeof(round_trip) != TYPE_DICTIONARY or round_trip.get("scenario_id") != "E2E3":
+	# Against the id this run WROTE, not the hardcoded default. Making this gate
+	# redirectable and leaving the constant here meant a redirected run wrote a
+	# correct artifact and then failed its own round-trip - which is the same
+	# "right at the named site, wrong one line over" mistake the redirect was
+	# added to fix, committed while fixing it. Caught by running it.
+	if (
+		typeof(round_trip) != TYPE_DICTIONARY
+		or round_trip.get("scenario_id") != _requested_scenario_id()
+	):
 		printerr("evidence file did not round-trip")
 		return false
-	print("  evidence: %s (round-trip verified)" % EVIDENCE_PATH)
+	print("  evidence: %s (round-trip verified)" % _evidence_path())
 	return true
 
 

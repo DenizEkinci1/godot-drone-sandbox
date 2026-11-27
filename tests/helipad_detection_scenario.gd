@@ -27,10 +27,13 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd
 
-const EVIDENCE_PATH := "res://test-output/E2E1.json"
 const EVIDENCE_DIR := "res://test-output"
-const HIT_SCREENSHOT_PATH := "res://test-output/E2E1-hit.png"
-const UNREACHABLE_SCREENSHOT_PATH := "res://test-output/E2E1-unreachable.png"
+## Default artifact name. The helipad-detection-bridge contract binds
+## test-output/E2E1.json and reproduces it with this script's plain
+## command, so the default must stay exactly that. Four commands in this
+## repository write that one path; --evidence-name lets a caller running this
+## purely as a check stop overwriting somebody else's sealed proof.
+const DEFAULT_EVIDENCE_NAME := "E2E1.json"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd"
 const SERVICE_HOST := "127.0.0.1"
 const SERVICE_PORT := 8000
@@ -42,12 +45,68 @@ const RECOVERY_WAIT_SECONDS := 3.0
 # tried) that produces a real hit: see the module docstring above.
 const DRONE_HOVER_POSITION := Vector3(0.0, 10.0, 0.0)
 const DRONE_HOVER_PITCH_DEGREES := -78.0
-const HIT_LABEL_PATTERN := "^PİST TESPİT EDİLDİ %(\\d+)$"
+## "N · %PP": the number the player presses, then the confidence. The label
+## leads with the number because with several pads in frame that is what tells
+## one box from another.
+const HIT_LABEL_PATTERN := "^(\\d+) · %(\\d+)$"
 
 var _failures: Array[String] = []
 var _checks: int = 0
 var _evidence: Dictionary = {}
 var _service_pid: int = -1
+
+
+## The artifact name this run should write, and the prefix its screenshots take.
+##
+## Read from the user arguments after `--`, mirroring what e2e_live_service.py
+## and e2e_backend_switch.py already do on the Python side and for the same
+## reason: a gate that runs this as a regression check must not clobber the
+## proof a sealed contract is bound to.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record.
+##
+## Defaults to E2E1, which is what the helipad-detection-bridge contract binds.
+## A run told to write somewhere else is not that scenario and must not claim to
+## be it, or its artifact would credit its result to another contract's proof.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return "E2E1"
+
+
+## The invocation that produced this artifact, flags and all.
+##
+## Recording SCENARIO_COMMAND unconditionally would have a run written under
+## --evidence-name claim to be the flagless run - and the flagless run writes
+## the sealed E2E1.json, so reproducing the recorded command would overwrite a
+## different contract's proof instead of regenerating this artifact. The same
+## rule both Python scenarios already follow.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "%s/%s" % [EVIDENCE_DIR, _requested_evidence_name()]
+
+
+func _screenshot_path(suffix: String) -> String:
+	return "%s/%s-%s.png" % [
+		EVIDENCE_DIR, _requested_evidence_name().get_basename(), suffix
+	]
 
 
 func _initialize() -> void:
@@ -64,10 +123,10 @@ func _check(name: String, passed: bool, detail: String) -> void:
 
 
 func _run() -> void:
-	_evidence["scenario_id"] = "E2E1"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-DETECTION-BRIDGE-LIVE"
-	_evidence["command"] = SCENARIO_COMMAND
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = []
@@ -121,6 +180,29 @@ func _run() -> void:
 		"VisualPivot/FpvRig/FpvViewport/FpvCamera"
 	) as Camera3D
 
+	# NOBODY ELSE'S SERVICE. Every readiness and liveness check below polls
+	# http://127.0.0.1:8000, and a service this run did not start answers them
+	# exactly as well as one it did - so a stale uvicorn on that port makes the
+	# whole scenario measure the wrong process. That is not hypothetical: a full
+	# FG5 run left one listening, and the next bridge run reported
+	# sinyal_yok_appears_after_the_service_dies failing with final_state 1 after
+	# 4.0s, because it killed its own service while the orphan kept answering.
+	# Removing the orphan turned that check green in 0.0s. Three earlier passes
+	# put port contention forward as a hypothesis and could not confirm it; this
+	# is the confirmation, so the gate now refuses to measure rather than
+	# guessing which process it is talking to.
+	var squatter := await _something_is_already_listening()
+	_check("the_service_port_is_ours_to_bind", not squatter,
+		"port %d before launch: %s" % [SERVICE_PORT, "occupied" if squatter else "free"])
+	if squatter:
+		_finish(false, (
+			"port %d is already serving before this run started it; a stale uvicorn "
+			% SERVICE_PORT
+			+ "answers every readiness and liveness poll in this scenario, so the "
+			+ "result would describe another process. Stop it and re-run."
+		))
+		return
+
 	_service_pid = OS.create_process("bash", ["-c", launch_command])
 	_check("service_subprocess_started", _service_pid > 0, "pid=%d" % _service_pid)
 	if _service_pid <= 0:
@@ -148,9 +230,9 @@ func _run() -> void:
 	)
 	if hit_state.get("reached", false):
 		_evidence["observed_layers"].append("business-authority")
-		await _save_screenshot(HIT_SCREENSHOT_PATH)
-		var hit_label: Label = overlay.get("_hit_label")
-		var label_text: String = hit_label.text
+		await _save_screenshot(_screenshot_path("hit"))
+		var hit_labels: Array = overlay.get("_hit_labels")
+		var label_text: String = hit_labels[0].text if not hit_labels.is_empty() else ""
 		var regex := RegEx.new()
 		regex.compile(HIT_LABEL_PATTERN)
 		var match_result := regex.search(label_text)
@@ -160,13 +242,14 @@ func _run() -> void:
 			"label text: %s" % label_text,
 		)
 		if match_result != null:
-			var percent := int(match_result.get_string(1))
+			var percent := int(match_result.get_string(2))
 			_check(
 				"hit_label_percentage_is_in_the_valid_range",
 				percent >= 50 and percent <= 100,
 				"parsed percentage: %d" % percent,
 			)
-		var box_image_space: Rect2i = overlay.get("_box_image_space")
+		var detections: Array = overlay.get("_detections")
+		var box_image_space: Rect2i = detections[0].box if not detections.is_empty() else Rect2i()
 		var reported_center := Vector2(box_image_space.position) + Vector2(box_image_space.size) / 2.0
 		var helipad_center := helipad.get_node("Center") as Node3D
 		var projected := fpv_camera.unproject_position(
@@ -192,7 +275,7 @@ func _run() -> void:
 		"state after %.1fs: %s" % [UNREACHABLE_WAIT_SECONDS, unreachable_state],
 	)
 	if unreachable_state.get("reached", false):
-		await _save_screenshot(UNREACHABLE_SCREENSHOT_PATH)
+		await _save_screenshot(_screenshot_path("unreachable"))
 		var status_label: Label = overlay.get("_status_label")
 		_check(
 			"status_label_shows_the_exact_required_text",
@@ -263,6 +346,23 @@ func _wait_for_overlay_state(overlay: Control, expected_state: int, timeout_seco
 	}
 
 
+## Is anything already answering on the service port?
+##
+## One request, not a poll loop: the question is whether a server exists right
+## now, before this run creates one. A refusal, a timeout or any non-200 all
+## mean the port is ours.
+func _something_is_already_listening() -> bool:
+	var http := HTTPRequest.new()
+	root.add_child(http)
+	http.timeout = 2.0
+	var occupied := false
+	if http.request("http://%s:%d/openapi.json" % [SERVICE_HOST, SERVICE_PORT]) == OK:
+		var args: Array = await http.request_completed
+		occupied = args[0] == HTTPRequest.RESULT_SUCCESS and args[1] == 200
+	http.queue_free()
+	return occupied
+
+
 func _wait_for_service_ready(timeout_seconds: float) -> bool:
 	# A connected callback's captured locals do not write back to this
 	# function's scope in GDScript, so readiness is read directly off the
@@ -299,13 +399,18 @@ func _finish(passed: bool, summary: String) -> void:
 	var dir := DirAccess.open("res://")
 	if dir != null and not dir.dir_exists("test-output"):
 		dir.make_dir_recursive("test-output")
-	var file := FileAccess.open(EVIDENCE_PATH, FileAccess.WRITE)
+	var path := _evidence_path()
+	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file != null:
 		file.store_string(JSON.stringify(_evidence, "  "))
 		file.close()
-		print("wrote ", EVIDENCE_PATH)
+		print("wrote ", path)
 
-	print("E2E1_RESULT=%s checks=%d failures=%d" % [
+	# Named for the scenario this run IS, not for the default one: a run writing
+	# MULTI-TARGET-FG5-BRIDGE.json while announcing E2E1_RESULT would credit its
+	# result to a different contract's proof line.
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_requested_scenario_id(),
 		"PASS" if passed else "FAIL", _checks, _failures.size(),
 	])
 	for failure in _failures:

@@ -11,10 +11,11 @@ extends Node
 ## subject to the same physics as manual flight and cannot teleport, exceed the
 ## drone's own top speed, or slide through the ground.
 ##
-## Nothing moves without approval. The controller sits in IDLE holding a live
-## estimate; approve() is refused unless a detection is actually on screen right
-## now, so the player can never authorise a landing at a pad that has already
-## gone out of frame.
+## Nothing moves without a choice. The controller sits in IDLE holding one live
+## estimate per numbered pad; select(number) is refused for any number that is
+## not currently on offer, so the player can never authorise a landing at a pad
+## that has already gone out of frame - nor at a pad other than the one whose
+## number they pressed.
 ##
 ## The target is refined while approaching and latched when descent begins. A
 ## descending drone is close to the ground and increasingly tilted away from the
@@ -143,6 +144,21 @@ const DroneControllerScript := preload("res://scripts/drone_controller.gd")
 ## the reason this controller subscribes to detections itself.
 @export_range(0.5, 30.0, 0.5) var result_hold_seconds: float = 4.0
 
+## One pad the player could choose, with how long since it was last reported.
+class _Candidate:
+	var position: Vector3
+	var age: float
+	## The detection client's identity for this pad. Distinct from the number it
+	## is filed under here: the number is a key the player presses and is reused
+	## once a pad goes away, the identity never is.
+	var track_id: int
+
+	func _init(at: Vector3, id: int) -> void:
+		position = at
+		age = 0.0
+		track_id = id
+
+
 ## What the autopilot is doing. CANCELLED and ABORTED are distinct because one
 ## is the player's choice and the other is a failure the player must be told
 ## about.
@@ -175,8 +191,40 @@ var _abort_reason: Abort = Abort.NONE
 
 ## The most recent usable estimate, refreshed by detections. Null when the pad
 ## is not currently visible.
-var _live_target: Variant = null
-## The target actually being flown to. Follows _live_target while approaching
+## Every currently visible pad that has a usable world estimate, keyed by the
+## number the player would press for it. Rebuilt from each detection poll and
+## aged out here, so a pad that stops being reported stops being offered.
+##
+## Kept for EVERY visible pad, including while a landing runs, because the other
+## pads keep their numbers and boxes on screen throughout. Nothing downstream of
+## selection ever reads this dictionary - the running machinery flies _target,
+## which is fixed at selection - so a second pad in frame cannot influence a
+## landing already under way.
+var _candidates: Dictionary = {}
+## The number being flown to, or 0 while nothing is selected. Reported to the
+## HUD and the tests; NOT what the running landing is matched on.
+var _selected_number: int = 0
+## The identity of the pad being flown to, or 0 while nothing is selected.
+##
+## This, and not the number, is what says whether a reported pad belongs to the
+## running landing. The two came apart in review: the client releases a number
+## after its grace period and hands it to the next new pad, while an approach
+## waits detection_timeout_seconds before giving up, so a pad entering frame in
+## between could take the freed number and be adopted as the selected one -
+## measured at 14.68 m of target movement onto a pad the player never chose,
+## and an approach still running at 8.02 s that should have aborted at 3.03 s.
+## An identity is never reused, so a number changing hands can no longer carry a
+## selection with it. One case remains, and is stated rather than claimed away:
+## the client matches a pad to an existing track by proximity, so a DIFFERENT
+## pad appearing within match_radius_factor of where the selected one was, while
+## its track is still live, does inherit that track and therefore its identity.
+## That is the tracker working as designed - at that distance the two are not
+## distinguishable from detections alone - and it is bounded by the same jump
+## and drift guards a moving target is.
+var _selected_track_id: int = 0
+## Last published availability, so the signal reports edges rather than frames.
+var _target_available: bool = false
+## The target actually being flown to. Follows the selected pad while approaching
 ## and stops following it at descent.
 var _target: Vector3 = Vector3.ZERO
 ## Where the target was when the player approved. Refinement is measured against
@@ -188,7 +236,6 @@ var _has_target: bool = false
 var _seconds_since_detection: float = 0.0
 ## Age of the live target, ticked whether or not a landing is running. This is
 ## what expires an offer when the detector goes quiet without saying so.
-var _live_target_age: float = 0.0
 var _closest_distance: float = INF
 var _seconds_since_progress: float = 0.0
 ## Descent has its own progress watchdog. The approach's rules are about
@@ -219,19 +266,20 @@ func _subscribe_to_detections() -> void:
 		)
 		return
 	_client = client
-	client.detection_hit.connect(_on_detection_hit)
-	client.detection_clear.connect(report_detection_lost)
+	client.detections_updated.connect(_on_detections_updated)
 	client.detection_unreachable.connect(_on_detection_unreachable)
 
 
-func _on_detection_hit(box: Rect2i, _confidence: float) -> void:
-	report_detection(box)
+func _on_detections_updated(detections: Array) -> void:
+	report_detections(detections)
 
 
 func _on_detection_unreachable(_reason: String) -> void:
 	# An unreachable detector is not a pad that moved; it is no information at
-	# all, which is exactly what a lost detection means here.
-	report_detection_lost()
+	# all. Reporting an empty poll stops every offer from being refreshed, so
+	# each ages out, and stops the selected pad feeding its watchdog, so a
+	# running landing times out exactly as it does when the pad is simply lost.
+	report_detections([])
 
 
 func _resolve_sources() -> void:
@@ -255,21 +303,70 @@ func _set_manual_camera_enabled(enabled: bool) -> void:
 ## Called for every detection the bridge publishes. During IDLE this is what
 ## makes the prompt appear; during APPROACHING it refines the target; during
 ## DESCENDING the target is latched and this only keeps the watchdog fed.
-func report_detection(box: Rect2i) -> void:
+## Takes one detection poll: every pad in frame, each with the number the
+## player would press for it.
+##
+## Every visible pad is estimated and kept, so all of their numbers stay
+## offerable and, during a landing, all of their boxes stay live on the HUD.
+## Only the SELECTED pad feeds the landing: it alone refines the target and it
+## alone resets the detection watchdog, so another pad drifting through frame
+## can neither steer an approach nor keep a lost one alive.
+func report_detections(items: Array) -> void:
 	_resolve_sources()
 	if _estimator == null:
 		return
-	var estimate = _estimator.estimate(box)
-	if not estimate.usable:
-		# A refused estimate is not a detection for this purpose: it carries no
-		# position. It deliberately does not feed the watchdog either, or a pad
-		# that had drifted behind a wall would keep an approach alive forever on
-		# a stream of refusals while the drone flew at nothing.
-		_set_live_target(null)
-		return
-	_seconds_since_detection = 0.0
-	_set_live_target(estimate.position)
+	# Rebuilt from scratch, not merged into. A poll says what IS in frame, so a
+	# pad missing from one is a pad the detector is reporting it cannot see -
+	# the plural form of the explicit "lost" this replaced, which cleared the
+	# offer at once. Ageing below is for the other case, a detector that goes
+	# silent without ever saying so.
+	var refreshed: Dictionary = {}
+	for item in items:
+		var number := int(item.number)
+		var track_id := int(item.track_id)
+		# A pad past the ninth has no key to press, so it is not a candidate.
+		# It is still drawn - the overlay reports what it was given - it simply
+		# cannot be chosen.
+		if number <= 0:
+			continue
+		var estimate = _estimator.estimate(item.box)
+		if not estimate.usable:
+			# A refused estimate is not a detection for this purpose: it carries
+			# no position. It deliberately does not feed the watchdog either, or
+			# a pad that had drifted behind a wall would keep an approach alive
+			# forever on a stream of refusals while the drone flew at nothing.
+			continue
+		# The existing record is carried over rather than replaced so a pad keeps
+		# one identity across polls; only its position and age are refreshed.
+		# Keyed by number because that is what the player presses, but rebuilt
+		# whenever the identity under a number changes - a recycled number is a
+		# different pad, not a moved one.
+		var existing: Variant = _candidates.get(number)
+		var candidate: _Candidate = (
+			existing if existing != null and (existing as _Candidate).track_id == track_id
+			else _Candidate.new(estimate.position, track_id)
+		)
+		candidate.position = estimate.position
+		candidate.age = 0.0
+		refreshed[number] = candidate
+		if _state == State.IDLE:
+			_seconds_since_detection = 0.0
+		elif track_id != 0 and track_id == _selected_track_id:
+			# Matched on identity, never on the number. See _selected_track_id.
+			_seconds_since_detection = 0.0
+			_refine_selected_target(estimate, item.box)
+	_candidates = refreshed
+	_publish_availability()
 
+
+## Moves the running landing's target onto a fresh sighting of its own pad.
+##
+## Unchanged from the single-target version except that it is only ever reached
+## for the selected pad; the clipped-box rule and both deviation aborts are the
+## same code they were.
+func _refine_selected_target(estimate: Variant, box: Rect2i) -> void:
+	if _state != State.APPROACHING:
+		return
 	# A box the feed cut off has its centre in the middle of the visible
 	# fragment rather than of the pad, so it is a fine sign of life but a bad
 	# position. This matters exactly at the end of an approach, where the pad
@@ -279,70 +376,88 @@ func report_detection(box: Rect2i) -> void:
 	# plainly visible - it just does not move the target.
 	if _estimator.is_box_clipped(box):
 		return
-
-	if _state == State.APPROACHING:
-		var jump: float = estimate.position.distance_to(_target)
-		if jump > max_target_jump_metres:
-			_abort(Abort.TARGET_JUMPED)
-			return
-		var drift: float = estimate.position.distance_to(_approved_target)
-		if drift > max_target_drift_metres:
-			_abort(Abort.TARGET_JUMPED)
-			return
-		_target = estimate.position
-		_has_target = true
+	var jump: float = estimate.position.distance_to(_target)
+	if jump > max_target_jump_metres:
+		_abort(Abort.TARGET_JUMPED)
+		return
+	var drift: float = estimate.position.distance_to(_approved_target)
+	if drift > max_target_drift_metres:
+		_abort(Abort.TARGET_JUMPED)
+		return
+	_target = estimate.position
+	_has_target = true
 
 
-## Called when the detector reports nothing, or cannot be reached at all. The
-## prompt disappears immediately; the approach has its own grace period.
-func report_detection_lost() -> void:
-	_set_live_target(null)
+## Emits only when the offer actually appears or disappears.
+func _publish_availability() -> void:
+	var available := not _candidates.is_empty()
+	if available == _target_available:
+		return
+	_target_available = available
+	target_availability_changed.emit(available)
 
 
-func _set_live_target(position: Variant) -> void:
-	var had := _live_target != null
-	_live_target = position
-	_live_target_age = 0.0
-	if (position != null) != had:
-		target_availability_changed.emit(position != null)
+## The numbers the player could press right now, lowest first. This is what the
+## prompt is built from, so the offer and the action cannot disagree.
+func get_selectable_numbers() -> Array:
+	if _state != State.IDLE:
+		return []
+	var numbers: Array = []
+	for number in _candidates:
+		if is_number_landable(number):
+			numbers.append(number)
+	numbers.sort()
+	return numbers
 
 
-## True when a landing may be approved right now: idle, with a pad actually on
-## screen. This is what the prompt is bound to, so the offer and the action
-## cannot disagree.
-func can_approve() -> bool:
-	return _state == State.IDLE and _live_target != null and is_target_landable()
-
-
-## Whether the live target is something this autopilot could actually fly to.
+## Whether a given pad is something this autopilot could actually fly to.
 ##
 ## Descent is its only vertical move - the approach holds altitude and nothing
-## ever climbs - so the target has to be below the drone by more than the
-## touchdown threshold. That rules out two things at once: a target above the
-## drone, which cannot be reached at all, and a pad the drone is already sitting
-## on, where there is simply nothing left to do.
+## ever climbs - so the pad has to be below the drone by more than the touchdown
+## threshold. That rules out two things at once: a pad above the drone, which
+## cannot be reached at all, and one the drone is already sitting on, where
+## there is simply nothing left to do.
 ##
-## This gates the offer rather than the approval, so an unlandable target is
-## never proposed in the first place. Refusing after the fact would have to
-## either fail silently on a key press, or announce a failure about a pad that
-## is in perfectly good order.
-func is_target_landable() -> bool:
-	if _live_target == null or _drone == null:
+## This gates the offer rather than the selection, so an unlandable pad is never
+## proposed in the first place. Refusing after the fact would have to either
+## fail silently on a key press, or announce a failure about a pad that is in
+## perfectly good order.
+func is_number_landable(number: int) -> bool:
+	if _drone == null or not _candidates.has(number):
 		return false
-	var target: Vector3 = _live_target
-	return target.y < _drone.global_position.y - touchdown_height
+	var candidate: _Candidate = _candidates[number]
+	return candidate.position.y < _drone.global_position.y - touchdown_height
 
 
-## Begins an automatic landing. Returns false, and changes nothing, if there is
-## no live detection to land at.
-func approve() -> bool:
+## True when some landing may be started right now.
+func can_select() -> bool:
+	return not get_selectable_numbers().is_empty()
+
+
+## The number currently being flown to, or 0 when none is.
+func get_selected_number() -> int:
+	return _selected_number
+
+
+## Begins an automatic landing at ONE pad. Returns false, and changes nothing,
+## for a number that is not currently on offer - so a key press for a pad that
+## just left frame does nothing rather than flying at where it used to be.
+##
+## Past this point the landing is the single-target machinery exactly as it was:
+## _target is fixed here, and nothing downstream knows a second pad exists.
+func select(number: int) -> bool:
 	_resolve_sources()
-	if _drone == null and _live_target != null:
+	if _drone == null and _candidates.has(number):
 		_abort(Abort.NO_DRONE)
 		return false
-	if not can_approve():
+	if _state != State.IDLE:
 		return false
-	var target: Vector3 = _live_target
+	if not is_number_landable(number):
+		return false
+	var candidate: _Candidate = _candidates[number]
+	var target: Vector3 = candidate.position
+	_selected_number = number
+	_selected_track_id = candidate.track_id
 	_target = target
 	_approved_target = target
 	_has_target = true
@@ -385,8 +500,10 @@ func get_target() -> Vector3:
 	return _target
 
 
+## True while any pad at all is being tracked, landable or not. Distinct from
+## can_select(), which asks whether one could be flown to.
 func has_live_target() -> bool:
-	return _live_target != null
+	return not _candidates.is_empty()
 
 
 func _enter(next: State) -> void:
@@ -414,12 +531,21 @@ func _release_drone() -> void:
 
 
 func _process(delta: float) -> void:
-	# The offer ages out on its own. A detector that stops publishing without
-	# announcing it must not leave a landing on the table.
-	if _live_target != null:
-		_live_target_age += delta
-		if _live_target_age > get_live_target_max_age():
-			_set_live_target(null)
+	# Offers age out on their own, one pad at a time. A detector that stops
+	# publishing without announcing it must not leave a landing on the table,
+	# and a pad that leaves frame must not keep its number offerable while the
+	# ones still in frame do.
+	var max_age := get_live_target_max_age()
+	var expired: Array = []
+	for number in _candidates:
+		var candidate: _Candidate = _candidates[number]
+		candidate.age += delta
+		if candidate.age > max_age:
+			expired.append(number)
+	for number in expired:
+		_candidates.erase(number)
+	if not expired.is_empty():
+		_publish_availability()
 
 	# A terminal state is held long enough to be read and then cleared, so the
 	# next landing can be offered. This lives here rather than in the HUD so a
@@ -437,6 +563,13 @@ func reset() -> void:
 	_release_drone()
 	_abort_reason = Abort.NONE
 	_has_target = false
+	# The selection does not outlive the landing it belonged to. Not because the
+	# flight code would read it - report_detections takes its IDLE branch and
+	# never reaches the selected-pad one - but because get_selected_number() is
+	# public: leaving it set has an idle autopilot answering "I am flying to pad
+	# 2" about a landing that finished.
+	_selected_number = 0
+	_selected_track_id = 0
 	_enter(State.IDLE)
 
 

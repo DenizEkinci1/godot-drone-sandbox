@@ -72,6 +72,16 @@ func _run() -> void:
 	# version of this gate reported PASS with a whole autopilot that did not
 	# compile, because sixteen unrelated checks had already run.
 	var suite := [
+		"_the_number_pressed_is_the_pad_flown_to",
+		"_the_pads_not_chosen_are_tracked_and_never_flown_to",
+		"_a_number_that_is_not_on_offer_starts_nothing",
+		"_another_pad_in_frame_cannot_keep_a_lost_landing_alive",
+		"_a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad",
+		"_a_second_number_cannot_hijack_a_running_landing",
+		"_a_pad_with_no_number_is_not_offered_and_not_selectable",
+		"_a_landing_completes_on_a_roof_pad_at_every_height",
+		"_a_landing_runs_on_the_identities_the_shipped_client_assigns",
+		"_the_key_pressed_decides_which_pad_is_flown_to",
 		"_the_estimator_finds_the_pad_from_every_pose_it_is_visible_from",
 		"_a_building_between_camera_and_pad_is_refused",
 		"_the_ray_never_lands_on_the_drone_that_cast_it",
@@ -497,10 +507,10 @@ func _fly(
 				var box := _live_box(rig, helipad)
 				if box.size == Vector2i.ZERO:
 					losses += 1
-					autopilot.report_detection_lost()
+					autopilot.report_detections([])
 				else:
 					detections += 1
-					autopilot.report_detection(box)
+					autopilot.report_detections([_detection(box, 0.9)])
 		await physics_frame
 		elapsed += step
 		var state: int = autopilot.get_state()
@@ -544,7 +554,7 @@ func _nothing_moves_before_approval() -> void:
 
 	# Twenty detections, no approval.
 	for _tick in range(20):
-		autopilot.report_detection(_live_box(rig, helipad))
+		autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 		await physics_frame
 
 	_check("a_detection_alone_starts_nothing",
@@ -557,15 +567,15 @@ func _nothing_moves_before_approval() -> void:
 		before.distance_to(drone.global_position) < 0.01,
 		"moved %.4f m over 20 detections" % before.distance_to(drone.global_position))
 	_check("but_the_landing_is_now_offered",
-		autopilot.can_approve() and autopilot.has_live_target(),
-		"can_approve = %s" % autopilot.can_approve())
+		autopilot.can_select() and autopilot.has_live_target(),
+		"can_select = %s" % autopilot.can_select())
 
-	# And with no pad in shot there is nothing to approve.
-	autopilot.report_detection_lost()
+	# And with no pad in shot there is nothing to select.
+	autopilot.report_detections([])
 	_check("approval_is_refused_without_a_live_detection",
-		not autopilot.can_approve() and not autopilot.approve()
+		not autopilot.can_select() and not autopilot.select(1)
 			and autopilot.get_state() == AutopilotScript.State.IDLE,
-		"state after a refused approve = %s" % AutopilotScript.state_text(autopilot.get_state()))
+		"state after a refused select = %s" % AutopilotScript.state_text(autopilot.get_state()))
 	_check("a_refused_approval_leaves_the_drone_manual",
 		not drone.is_under_automatic_control(),
 		"automatic = %s" % drone.is_under_automatic_control())
@@ -593,8 +603,8 @@ func _a_whole_landing_from_approval_to_touchdown() -> void:
 	for _frame in range(4):
 		await process_frame
 
-	autopilot.report_detection(_live_box(rig, helipad))
-	var approved: bool = autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	var approved: bool = autopilot.select(1)
 	_check("approval_with_a_live_detection_starts_the_approach",
 		approved and autopilot.get_state() == AutopilotScript.State.APPROACHING
 			and drone.is_under_automatic_control(),
@@ -650,8 +660,8 @@ func _manual_input_does_nothing_during_a_landing() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
-	autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	autopilot.select(1)
 
 	# Full manual deflection, held, in the direction away from the pad.
 	Input.action_press("move_back")
@@ -700,8 +710,8 @@ func _the_player_can_cancel_from_either_phase() -> void:
 		rig.fpv_pitch_degrees = -32.0
 		for _frame in range(4):
 			await process_frame
-		autopilot.report_detection(_live_box(rig, helipad))
-		autopilot.approve()
+		autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+		autopilot.select(1)
 
 		# Fly until the phase under test is the live one.
 		var step := 1.0 / float(Engine.physics_ticks_per_second)
@@ -713,9 +723,9 @@ func _the_player_can_cancel_from_either_phase() -> void:
 				since = 0.0
 				var box := _live_box(rig, helipad)
 				if box.size == Vector2i.ZERO:
-					autopilot.report_detection_lost()
+					autopilot.report_detections([])
 				else:
-					autopilot.report_detection(box)
+					autopilot.report_detections([_detection(box, 0.9)])
 			await physics_frame
 			waited += step
 
@@ -782,8 +792,8 @@ func _a_landing_that_goes_wrong_is_abandoned_safely() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
-	autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	autopilot.select(1)
 	var reasons: Array[int] = []
 	autopilot.aborted.connect(func(reason: int) -> void: reasons.append(reason))
 	# Feed nothing at all: the watchdog should fire.
@@ -821,8 +831,8 @@ func _a_landing_that_goes_wrong_is_abandoned_safely() -> void:
 	rig2.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot2.report_detection(_live_box(rig2, helipad2))
-	autopilot2.approve()
+	autopilot2.report_detections([_detection(_live_box(rig2, helipad2), 0.9)])
+	autopilot2.select(1)
 	for _frame in range(10):
 		await physics_frame
 	# A patch of ground far from the pad, chosen by projecting a known world
@@ -845,7 +855,7 @@ func _a_landing_that_goes_wrong_is_abandoned_safely() -> void:
 		"a box at %s resolves %.1f m from the target, against a %.1f m limit" % [
 			str(corner.position), jump_distance, autopilot2.max_target_jump_metres])
 	var before_jump: int = autopilot2.get_state()
-	autopilot2.report_detection(corner)
+	autopilot2.report_detections([_detection(corner, 0.9)])
 	await physics_frame
 	_check("a_target_that_jumps_to_another_object_aborts",
 		before_jump == AutopilotScript.State.APPROACHING
@@ -968,8 +978,8 @@ func _landings_succeed_from_a_spread_of_starts() -> void:
 		rig.fpv_pitch_degrees = start[1]
 		for _frame in range(4):
 			await process_frame
-		autopilot.report_detection(_live_box(rig, helipad))
-		var approved: bool = autopilot.approve()
+		autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+		var approved: bool = autopilot.select(1)
 		var flight := await _fly(autopilot, drone, rig, helipad, 120.0)
 		var off := Vector2(
 			drone.global_position.x - helipad.global_position.x,
@@ -1018,7 +1028,7 @@ func _shipped_scene() -> Array:
 
 
 ## Pushes a real key press through the viewport, the same path the player's
-## keyboard takes. Calling approve() directly would pass even if the key were
+## keyboard takes. Calling select() directly would pass even if the key were
 ## never bound or the handler deleted outright.
 func _press(keycode: Key) -> void:
 	var down := InputEventKey.new()
@@ -1088,7 +1098,7 @@ func _the_shipped_scene_wires_the_whole_feature() -> void:
 
 
 ## The prompt is the only thing standing between a detection and a moving
-## drone, so it is checked against the same condition the autopilot approves on.
+## drone, so it is checked against the same condition the autopilot selects on.
 func _the_prompt_follows_the_detection() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -1109,18 +1119,18 @@ func _the_prompt_follows_the_detection() -> void:
 		String(hud.call("current_line")).is_empty(),
 		"line = \"%s\"" % hud.call("current_line"))
 
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 	_check("a_detection_raises_the_offer",
-		String(hud.call("current_line")) == HudScript.PROMPT_TEXT,
+		String(hud.call("current_line")) == HudScript.PROMPT_PREFIX + "    [1]",
 		"line = \"%s\"" % hud.call("current_line"))
 
-	autopilot.report_detection_lost()
+	autopilot.report_detections([])
 	await process_frame
 	_check("losing_the_detection_withdraws_the_offer",
-		String(hud.call("current_line")).is_empty() and not autopilot.can_approve(),
-		"line = \"%s\", can_approve = %s" % [
-			hud.call("current_line"), autopilot.can_approve()])
+		String(hud.call("current_line")).is_empty() and not autopilot.can_select(),
+		"line = \"%s\", can_select = %s" % [
+			hud.call("current_line"), autopilot.can_select()])
 
 	scene.queue_free()
 	await process_frame
@@ -1145,17 +1155,17 @@ func _the_two_keys_work_through_the_real_input_path() -> void:
 	for _frame in range(4):
 		await process_frame
 
-	# Enter with nothing detected must not start anything.
-	await _press(KEY_ENTER)
-	_check("enter_does_nothing_without_a_detection",
+	# A number key with nothing detected must not start anything.
+	await _press(KEY_1)
+	_check("a_number_key_does_nothing_without_a_detection",
 		autopilot.get_state() == AutopilotScript.State.IDLE
 			and not drone.is_under_automatic_control(),
 		"state = %s" % AutopilotScript.state_text(autopilot.get_state()))
 
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	await _press(KEY_ENTER)
-	_check("enter_approves_a_live_detection",
+	await _press(KEY_1)
+	_check("the_pads_own_number_starts_its_landing",
 		autopilot.get_state() == AutopilotScript.State.APPROACHING
 			and drone.is_under_automatic_control(),
 		"state = %s, automatic = %s" % [
@@ -1204,10 +1214,10 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 		await process_frame
 
 	var lines := {}
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 	lines["offer"] = String(hud.call("current_line"))
-	autopilot.approve()
+	autopilot.select(1)
 	await physics_frame
 	await process_frame
 	lines["approaching"] = String(hud.call("current_line"))
@@ -1222,9 +1232,9 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 			since_detection = 0.0
 			var box := _live_box(rig, helipad)
 			if box.size == Vector2i.ZERO:
-				autopilot.report_detection_lost()
+				autopilot.report_detections([])
 			else:
-				autopilot.report_detection(box)
+				autopilot.report_detections([_detection(box, 0.9)])
 		await physics_frame
 		flown += step_seconds
 		if autopilot.get_state() == AutopilotScript.State.DESCENDING \
@@ -1243,9 +1253,9 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(6):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	autopilot.approve()
+	autopilot.select(1)
 	await physics_frame
 	autopilot.cancel()
 	await process_frame
@@ -1257,9 +1267,9 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 	)
 	for _frame in range(6):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	autopilot.approve()
+	autopilot.select(1)
 	await physics_frame
 	# Starve it of detections until the watchdog fires.
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
@@ -1353,20 +1363,20 @@ func _the_autopilot_hears_the_detector_it_ships_with() -> void:
 		return
 
 	# Published by the client, not handed to the autopilot: this is the seam.
-	client.detection_hit.emit(_live_box(rig, helipad), 0.82)
+	client.detections_updated.emit([_detection(_live_box(rig, helipad), 0.82)])
 	await process_frame
 	_check("a_published_detection_reaches_the_autopilot",
-		autopilot.has_live_target() and autopilot.can_approve(),
-		"live target = %s, can_approve = %s" % [
-			autopilot.has_live_target(), autopilot.can_approve()])
+		autopilot.has_live_target() and autopilot.can_select(),
+		"live target = %s, can_select = %s" % [
+			autopilot.has_live_target(), autopilot.can_select()])
 
-	client.detection_clear.emit()
+	client.detections_updated.emit([])
 	await process_frame
 	_check("a_cleared_detection_reaches_the_autopilot",
 		not autopilot.has_live_target(),
 		"live target = %s" % autopilot.has_live_target())
 
-	client.detection_hit.emit(_live_box(rig, helipad), 0.9)
+	client.detections_updated.emit([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 	client.detection_unreachable.emit("service down")
 	await process_frame
@@ -1404,8 +1414,8 @@ func _an_approach_that_cannot_close_is_abandoned() -> void:
 		rig.fpv_pitch_degrees = -60.0
 		for _frame in range(6):
 			await process_frame
-		autopilot.report_detection(_live_box(rig, helipad))
-		var approved: bool = autopilot.approve()
+		autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+		var approved: bool = autopilot.select(1)
 		var target_distance := Vector2(
 			pinned.x - autopilot.get_target().x, pinned.z - autopilot.get_target().z
 		).length()
@@ -1423,7 +1433,7 @@ func _an_approach_that_cannot_close_is_abandoned() -> void:
 				since = 0.0
 				var box := _live_box(rig, helipad)
 				if box.size != Vector2i.ZERO:
-					autopilot.report_detection(box)
+					autopilot.report_detections([_detection(box, 0.9)])
 			await physics_frame
 			waited += step
 			if autopilot.get_state() == AutopilotScript.State.DESCENDING:
@@ -1485,8 +1495,8 @@ func _a_descent_that_stops_descending_is_abandoned() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
-	autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	autopilot.select(1)
 
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
 	var waited := 0.0
@@ -1499,9 +1509,9 @@ func _a_descent_that_stops_descending_is_abandoned() -> void:
 			since = 0.0
 			var box := _live_box(rig, helipad)
 			if box.size == Vector2i.ZERO:
-				autopilot.report_detection_lost()
+				autopilot.report_detections([])
 			else:
-				autopilot.report_detection(box)
+				autopilot.report_detections([_detection(box, 0.9)])
 		await physics_frame
 		waited += step
 	var reached_descent: bool = autopilot.get_state() == AutopilotScript.State.DESCENDING
@@ -1561,12 +1571,12 @@ func _a_target_that_is_not_below_the_drone_is_refused() -> void:
 	rig.fpv_pitch_degrees = -70.0
 	for _frame in range(6):
 		await process_frame
-	autopilot.report_detection(straight_down)
+	autopilot.report_detections([_detection(straight_down, 0.9)])
 	await process_frame
 
 	var seen: bool = autopilot.has_live_target()
 	var before := drone.global_position
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 	for _frame in range(20):
 		await physics_frame
 	await process_frame
@@ -1574,17 +1584,17 @@ func _a_target_that_is_not_below_the_drone_is_refused() -> void:
 	_check("a_pad_underfoot_is_still_detected",
 		seen, "live target = %s" % seen)
 	_check("a_pad_the_drone_is_already_on_is_not_offered",
-		not autopilot.can_approve() and not autopilot.is_target_landable(),
-		"can_approve = %s, landable = %s, target %.2f m below a drone at %.2f m" % [
-			autopilot.can_approve(), autopilot.is_target_landable(),
+		not autopilot.can_select() and not autopilot.is_number_landable(1),
+		"can_select = %s, landable = %s, target %.2f m below a drone at %.2f m" % [
+			autopilot.can_select(), autopilot.is_number_landable(1),
 			drone.global_position.y - Vector3(autopilot.get_target()).y
 				if autopilot.has_live_target() else NAN,
 			drone.global_position.y])
-	_check("pressing_approve_on_it_changes_nothing",
+	_check("selecting_it_changes_nothing",
 		not approved and autopilot.get_state() == AutopilotScript.State.IDLE
 			and not drone.is_under_automatic_control()
 			and before.distance_to(drone.global_position) < 0.5,
-		"approve returned %s, state = %s, automatic = %s, moved %.3f m" % [
+		"select returned %s, state = %s, automatic = %s, moved %.3f m" % [
 			approved, AutopilotScript.state_text(autopilot.get_state()),
 			drone.is_under_automatic_control(),
 			before.distance_to(drone.global_position)])
@@ -1597,12 +1607,12 @@ func _a_target_that_is_not_below_the_drone_is_refused() -> void:
 	)
 	for _frame in range(6):
 		await process_frame
-	autopilot.report_detection(straight_down)
+	autopilot.report_detections([_detection(straight_down, 0.9)])
 	await process_frame
 	_check("the_same_pad_is_offered_again_from_altitude",
-		autopilot.can_approve() and autopilot.is_target_landable(),
-		"can_approve = %s at %.1f m up" % [
-			autopilot.can_approve(), drone.global_position.y])
+		autopilot.can_select() and autopilot.is_number_landable(1),
+		"can_select = %s at %.1f m up" % [
+			autopilot.can_select(), drone.global_position.y])
 
 	scene.queue_free()
 	await process_frame
@@ -1643,8 +1653,8 @@ func _the_camera_is_locked_while_a_landing_runs() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(2):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
-	autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	autopilot.select(1)
 	await physics_frame
 
 	Input.action_press("fpv_pitch_up")
@@ -1695,8 +1705,8 @@ func _a_finished_landing_clears_itself_without_a_hud() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
-	autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	autopilot.select(1)
 	await physics_frame
 	autopilot.cancel()
 	await process_frame
@@ -1720,20 +1730,20 @@ func _a_finished_landing_clears_itself_without_a_hud() -> void:
 		"cleared after %.2f s against a %.1f s hold" % [
 			waited, autopilot.result_hold_seconds])
 
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 	_check("a_second_landing_can_be_offered_afterwards",
-		autopilot.can_approve(),
-		"can_approve = %s" % autopilot.can_approve())
+		autopilot.can_select(),
+		"can_select = %s" % autopilot.can_select())
 
 	scene.queue_free()
 	await process_frame
 	_done("_a_finished_landing_clears_itself_without_a_hud")
 
 
-## AL-03. Enter is the settings menu's own confirm key as well as the landing
-## approval. A press while that menu is covering the screen must not start a
-## landing the player cannot even see being offered.
+## AL-03. The selection digits are also typing into the settings menu's own
+## numeric field while it is open. A press while that menu is covering the
+## screen must not start a landing the player cannot even see being offered.
 func _the_landing_keys_yield_to_the_settings_menu() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -1759,25 +1769,25 @@ func _the_landing_keys_yield_to_the_settings_menu() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 
 	menu.set_open(true)
 	await process_frame
-	await _press(KEY_ENTER)
-	_check("enter_does_not_approve_while_the_settings_menu_is_open",
+	await _press(KEY_1)
+	_check("a_number_key_does_not_select_while_the_settings_menu_is_open",
 		autopilot.get_state() == AutopilotScript.State.IDLE
 			and not drone.is_under_automatic_control(),
 		"state = %s with the menu open" % AutopilotScript.state_text(autopilot.get_state()))
 
-	# The control: with the menu closed the very same press must approve, or the
+	# The control: with the menu closed the very same press must select, or the
 	# check above would pass for a key that never worked at all.
 	menu.set_open(false)
 	await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	await _press(KEY_ENTER)
-	_check("enter_approves_again_once_the_menu_is_closed",
+	await _press(KEY_1)
+	_check("the_number_key_selects_again_once_the_menu_is_closed",
 		autopilot.get_state() == AutopilotScript.State.APPROACHING,
 		"state = %s with the menu closed" % AutopilotScript.state_text(autopilot.get_state()))
 	autopilot.cancel()
@@ -1812,9 +1822,9 @@ func _a_target_that_walks_away_in_small_steps_is_caught() -> void:
 		await process_frame
 
 	stub.next_position = Vector3(0.0, 0.2, 0.0)
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await process_frame
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 
 	# Each step is well under max_target_jump_metres, so the per-step rule can
 	# never fire; only the cumulative bound can.
@@ -1827,7 +1837,7 @@ func _a_target_that_walks_away_in_small_steps_is_caught() -> void:
 		largest_step = maxf(largest_step, previous.distance_to(next))
 		previous = next
 		stub.next_position = next
-		autopilot.report_detection(Rect2i(150, 80, 20, 20))
+		autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 		walked += 1
 		await physics_frame
 
@@ -1880,9 +1890,9 @@ func _a_target_that_rises_into_the_touchdown_band_is_not_a_landing() -> void:
 		await process_frame
 
 	stub.next_position = Vector3(0.0, 0.2, 0.0)
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await process_frame
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 
 	# Raise the target to just under the drone, inside the touchdown band, in
 	# steps small enough that neither movement rule fires.
@@ -1893,7 +1903,7 @@ func _a_target_that_rises_into_the_touchdown_band_is_not_a_landing() -> void:
 	while autopilot.is_running() and elapsed < 25.0:
 		target_height = minf(target_height + 3.0, raised.y)
 		stub.next_position = Vector3(0.0, target_height, 0.0)
-		autopilot.report_detection(Rect2i(150, 80, 20, 20))
+		autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 		for _frame in range(12):
 			await physics_frame
 			elapsed += step
@@ -1946,8 +1956,8 @@ func _touchdown_requires_being_over_the_target() -> void:
 	rig.fpv_pitch_degrees = -32.0
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(_live_box(rig, helipad))
-	autopilot.approve()
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
+	autopilot.select(1)
 
 	# Fly the real approach until the descent starts and the target is latched.
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
@@ -1960,9 +1970,9 @@ func _touchdown_requires_being_over_the_target() -> void:
 			since = 0.0
 			var box := _live_box(rig, helipad)
 			if box.size == Vector2i.ZERO:
-				autopilot.report_detection_lost()
+				autopilot.report_detections([])
 			else:
-				autopilot.report_detection(box)
+				autopilot.report_detections([_detection(box, 0.9)])
 		await physics_frame
 		waited += step
 	var reached_descent: bool = autopilot.get_state() == AutopilotScript.State.DESCENDING
@@ -2029,10 +2039,10 @@ func _an_offer_expires_when_the_detector_goes_quiet() -> void:
 	for _frame in range(4):
 		await process_frame
 
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	_check("a_fresh_detection_is_offered", autopilot.can_approve(),
-		"can_approve = %s" % autopilot.can_approve())
+	_check("a_fresh_detection_is_offered", autopilot.can_select(),
+		"can_select = %s" % autopilot.can_select())
 
 	# Counted in frames, not seconds. The age ticks on the process delta while
 	# this loop advances process frames, so any threshold expressed in simulated
@@ -2047,10 +2057,10 @@ func _an_offer_expires_when_the_detector_goes_quiet() -> void:
 	var stayed_offered := true
 	while refreshed_frames < 600:
 		if refreshed_frames % 10 == 0:
-			autopilot.report_detection(_live_box(rig, helipad))
+			autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 		await process_frame
 		refreshed_frames += 1
-		if not autopilot.can_approve():
+		if not autopilot.can_select():
 			stayed_offered = false
 			break
 	_check("a_refreshed_detection_keeps_the_offer_up",
@@ -2060,25 +2070,25 @@ func _an_offer_expires_when_the_detector_goes_quiet() -> void:
 	# Now the detector simply stops, with no signal of any kind - which is what
 	# hiding the FPV panel does.
 	var quiet_frames := 0
-	while quiet_frames < 900 and autopilot.can_approve():
+	while quiet_frames < 900 and autopilot.can_select():
 		await process_frame
 		quiet_frames += 1
 	_check("the_offer_expires_when_the_detector_stops_saying_anything",
-		not autopilot.can_approve() and not autopilot.has_live_target(),
+		not autopilot.can_select() and not autopilot.has_live_target(),
 		"withdrawn after %d silent frames (cap 900)" % quiet_frames)
 	_check("the_offer_is_not_withdrawn_the_instant_a_frame_passes",
 		quiet_frames > 10,
 		"withdrawn after %d silent frames" % quiet_frames)
 
 	var before := drone.global_position
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 	for _frame in range(20):
 		await physics_frame
 	_check("a_stale_target_cannot_be_approved",
 		not approved and autopilot.get_state() == AutopilotScript.State.IDLE
 			and not drone.is_under_automatic_control()
 			and before.distance_to(drone.global_position) < 0.5,
-		"approve returned %s, state = %s, moved %.3f m" % [
+		"select returned %s, state = %s, moved %.3f m" % [
 			approved, AutopilotScript.state_text(autopilot.get_state()),
 			before.distance_to(drone.global_position)])
 
@@ -2150,15 +2160,15 @@ func _a_landing_over_open_air_is_not_a_landing() -> void:
 	)
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await process_frame
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
 	var waited := 0.0
 	while waited < 30.0 and autopilot.get_state() != AutopilotScript.State.DESCENDING \
 			and autopilot.is_running():
-		autopilot.report_detection(Rect2i(150, 80, 20, 20))
+		autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 		await physics_frame
 		waited += step
 	var reached_descent: bool = autopilot.get_state() == AutopilotScript.State.DESCENDING
@@ -2239,15 +2249,15 @@ func _a_landing_that_arrives_low_creeps_in_rather_than_sinking() -> void:
 	)
 	for _frame in range(4):
 		await process_frame
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await process_frame
-	autopilot.approve()
+	autopilot.select(1)
 
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
 	var waited := 0.0
 	while waited < 30.0 and autopilot.get_state() != AutopilotScript.State.DESCENDING \
 			and autopilot.is_running():
-		autopilot.report_detection(Rect2i(150, 80, 20, 20))
+		autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 		await physics_frame
 		waited += step
 	var reached_descent: bool = autopilot.get_state() == AutopilotScript.State.DESCENDING
@@ -2343,7 +2353,7 @@ func _the_offer_age_allows_for_the_detectors_real_cadence() -> void:
 	await process_frame
 	var floor_seconds: float = autopilot.live_target_max_age_seconds
 	var allowed_now: float = autopilot.get_live_target_max_age()
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await process_frame
 	var aged := 0.0
 	var frames := 0
@@ -2389,9 +2399,9 @@ func _one_oversized_step_is_caught_even_within_the_cumulative_bound() -> void:
 
 	var approved_at := Vector3(0.0, 0.2, 0.0)
 	stub.next_position = approved_at
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await process_frame
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 	await physics_frame
 
 	# One step larger than the per-step bound allows, but landing well inside
@@ -2399,7 +2409,7 @@ func _one_oversized_step_is_caught_even_within_the_cumulative_bound() -> void:
 	var step_size: float = autopilot.max_target_jump_metres + 1.0
 	var within_cumulative: bool = step_size < autopilot.max_target_drift_metres
 	stub.next_position = approved_at + Vector3(step_size, 0.0, 0.0)
-	autopilot.report_detection(Rect2i(150, 80, 20, 20))
+	autopilot.report_detections([_detection(Rect2i(150, 80, 20, 20), 0.9)])
 	await physics_frame
 	await process_frame
 
@@ -2477,3 +2487,689 @@ func _the_ground_probe_is_never_satisfied_by_the_drone_itself() -> void:
 	scene.queue_free()
 	await process_frame
 	_done("_the_ground_probe_is_never_satisfied_by_the_drone_itself")
+
+
+## Builds one entry of the set HelipadDetectionClient publishes.
+##
+## The client's own inner class rather than a stand-in, so these tests exercise
+## the same object the shipped consumers read - a Dictionary would not, since
+## GDScript has no dot access for one and every consumer reads .box/.confidence.
+func _detection(
+	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
+) -> Object:
+	# track_id defaults to the number, which gives each number one stable
+	# identity for the whole of a case - what these tests mean when they report
+	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
+	# different pad, passes a different track_id explicitly.
+	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
+		box, confidence, number, number if track_id < 0 else track_id
+	)
+
+## Two real pads, two numbers, and the drone must fly to the one whose key was
+## pressed. This is the invariant the whole selection layer exists for: getting
+## it wrong lands the drone somewhere the player did not choose.
+func _the_number_pressed_is_the_pad_flown_to() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var near: Node3D = built[4]
+	var far := scene.get_node("HelipadRoofLow") as Node3D
+
+	# High and back enough to see the ground pad at the origin and the roof pad
+	# on Building8 at (-42, 12, -42) in the same shot.
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(-1.0, -0.55, -1.0).normalized(), Vector3.UP),
+		Vector3(22.0, 52.0, 22.0)
+	)
+	rig.fpv_pitch_degrees = -30.0
+	for _frame in range(6):
+		await process_frame
+
+	var near_box := _live_box(rig, near)
+	var far_box := _live_box(rig, far)
+	if near_box.size.x <= 0 or far_box.size.x <= 0:
+		_check("two_pads_are_visible_from_this_pose", false,
+			"near %s far %s - the pose no longer shows both, so this case cannot run"
+			% [str(near_box), str(far_box)])
+		scene.queue_free()
+		await process_frame
+		_done("_the_number_pressed_is_the_pad_flown_to")
+		return
+
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	_check("both_pads_are_on_offer",
+		autopilot.get_selectable_numbers() == [1, 2],
+		"selectable = %s" % str(autopilot.get_selectable_numbers()))
+
+	_check("selecting_2_directly_selects_pad_2", autopilot.select(2),
+		"select(2) -> selected %d" % autopilot.get_selected_number())
+	_check("the_autopilot_records_which_pad_was_chosen",
+		autopilot.get_selected_number() == 2,
+		"selected = %d" % autopilot.get_selected_number())
+
+	var target: Vector3 = autopilot.get_target()
+	var to_far := target.distance_to(far.global_position)
+	var to_near := target.distance_to(near.global_position)
+	_check("the_target_is_the_pad_whose_number_was_pressed",
+		to_far < to_near and to_far <= 3.5,
+		"target %s is %.2f m from pad 2 and %.2f m from pad 1" % [
+			str(target), to_far, to_near])
+
+	# The selection is part of the landing, not of the autopilot. Once the
+	# landing is over an idle autopilot must not still be answering that it is
+	# flying to pad 2 - get_selected_number() is public, and the HUD and these
+	# tests both read it.
+	autopilot.cancel()
+	autopilot.reset()
+	await process_frame
+	_check("the_selection_does_not_outlive_its_landing",
+		autopilot.get_selected_number() == 0,
+		"selected = %d after the landing ended" % autopilot.get_selected_number())
+
+	scene.queue_free()
+	await process_frame
+	_done("_the_number_pressed_is_the_pad_flown_to")
+
+
+## The other pads keep being tracked throughout - their numbers and boxes stay
+## live on screen - but nothing they report may reach the running landing.
+func _the_pads_not_chosen_are_tracked_and_never_flown_to() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var near: Node3D = built[4]
+	var far := scene.get_node("HelipadRoofLow") as Node3D
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(-1.0, -0.55, -1.0).normalized(), Vector3.UP),
+		Vector3(22.0, 52.0, 22.0)
+	)
+	rig.fpv_pitch_degrees = -30.0
+	for _frame in range(6):
+		await process_frame
+	var near_box := _live_box(rig, near)
+	var far_box := _live_box(rig, far)
+	if near_box.size.x <= 0 or far_box.size.x <= 0:
+		# Reported rather than returned quietly: a case that skips itself and
+		# says nothing is indistinguishable from one that passed.
+		_check("two_pads_are_visible_for_the_unchosen_pad_case", false,
+			"near %s far %s - the pose no longer shows both" % [str(near_box), str(far_box)])
+		scene.queue_free()
+		await process_frame
+		_done("_the_pads_not_chosen_are_tracked_and_never_flown_to")
+		return
+
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	autopilot.select(1)
+	var chosen: Vector3 = autopilot.get_target()
+
+	# Keep reporting BOTH for a while. Pad 2 is metres away from pad 1, so if
+	# anything let an unchosen pad refine the target it would move a long way.
+	for _frame in range(30):
+		var a := _live_box(rig, near)
+		var b := _live_box(rig, far)
+		var items: Array = []
+		if a.size.x > 0:
+			items.append(_detection(a, 0.9, 1))
+		if b.size.x > 0:
+			items.append(_detection(b, 0.8, 2))
+		autopilot.report_detections(items)
+		await process_frame
+		if not autopilot.is_running():
+			break
+
+	# Explicitly typed: autopilot is a plain Node here, so get_target() carries no
+	# static type and := has nothing to infer from.
+	# Asserted BEFORE the drift, because the drift check alone is not enough: if
+	# an unchosen pad did reach the target it would move it by tens of metres at
+	# once, which trips the jump abort, which ends the loop - leaving a target
+	# that barely moved and a check that passes for the wrong reason.
+	_check("the_landing_is_still_running_with_the_other_pad_in_view",
+		autopilot.is_running(),
+		"state = %s, abort = %s - the other pad interfered with the landing" % [
+			AutopilotScript.state_text(autopilot.get_state()),
+			AutopilotScript.abort_text(autopilot.get_abort_reason())])
+	var drifted: float = autopilot.get_target().distance_to(chosen)
+	_check("the_unchosen_pad_never_moves_the_target",
+		drifted <= 3.0,
+		"target moved %.2f m while the other pad was reported every frame" % drifted)
+	_check("the_landing_is_still_the_one_that_was_chosen",
+		autopilot.get_selected_number() == 1,
+		"selected = %d" % autopilot.get_selected_number())
+	_check("the_other_pad_is_still_being_tracked",
+		autopilot.has_live_target(),
+		"tracked = %s (this case is only meaningful while something is)"
+			% autopilot.has_live_target())
+
+	scene.queue_free()
+	await process_frame
+	_done("_the_pads_not_chosen_are_tracked_and_never_flown_to")
+
+
+## A key for a pad that is not currently offered must do nothing at all, rather
+## than flying at where that pad used to be.
+func _a_number_that_is_not_on_offer_starts_nothing() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var helipad: Node3D = built[4]
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), Vector3(0.0, 25.0, 40.0)
+	)
+	rig.fpv_pitch_degrees = -32.0
+	for _frame in range(4):
+		await process_frame
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9, 1)])
+	await process_frame
+
+	_check("a_number_nobody_is_offering_is_refused",
+		not autopilot.select(4),
+		"select(4) with only pad 1 in frame -> state %s" % AutopilotScript.state_text(autopilot.get_state()))
+	_check("refusing_leaves_the_autopilot_idle",
+		autopilot.get_state() == AutopilotScript.State.IDLE
+			and not drone.is_under_automatic_control(),
+		"state = %s" % AutopilotScript.state_text(autopilot.get_state()))
+
+	# The pad leaves frame, and its own number stops working with it.
+	autopilot.report_detections([])
+	await process_frame
+	_check("a_number_whose_pad_just_left_frame_is_refused",
+		not autopilot.select(1),
+		"select(1) with the pad no longer reported -> state %s" % AutopilotScript.state_text(autopilot.get_state()))
+	_check("the_control_that_the_same_number_did_work_a_moment_ago",
+		autopilot.get_state() == AutopilotScript.State.IDLE,
+		"state = %s" % AutopilotScript.state_text(autopilot.get_state()))
+
+	scene.queue_free()
+	await process_frame
+	_done("_a_number_that_is_not_on_offer_starts_nothing")
+
+
+## The detection watchdog belongs to the selected pad alone. A second pad still
+## in frame must not be able to hold a landing open whose own target is gone -
+## that would fly the drone blind at a stale position for as long as anything
+## else was visible.
+func _another_pad_in_frame_cannot_keep_a_lost_landing_alive() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var near: Node3D = built[4]
+	var far := scene.get_node("HelipadRoofLow") as Node3D
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(-1.0, -0.55, -1.0).normalized(), Vector3.UP),
+		Vector3(22.0, 52.0, 22.0)
+	)
+	rig.fpv_pitch_degrees = -30.0
+	for _frame in range(6):
+		await process_frame
+	var near_box := _live_box(rig, near)
+	var far_box := _live_box(rig, far)
+	if near_box.size.x <= 0 or far_box.size.x <= 0:
+		_check("two_pads_are_visible_for_the_watchdog_case", false,
+			"near %s far %s - the pose no longer shows both" % [str(near_box), str(far_box)])
+		scene.queue_free()
+		await process_frame
+		_done("_another_pad_in_frame_cannot_keep_a_lost_landing_alive")
+		return
+
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	_check("the_landing_started_for_this_case", autopilot.select(1), "selected %d" % autopilot.get_selected_number())
+
+	# Pad 1 is never reported again; pad 2 is reported every single frame.
+	var elapsed := 0.0
+	var frames := 0
+	while autopilot.is_running() and frames < 900:
+		var b := _live_box(rig, far)
+		autopilot.report_detections([_detection(b, 0.8, 2)] if b.size.x > 0 else [])
+		await process_frame
+		elapsed += autopilot.get_process_delta_time()
+		frames += 1
+
+	_check("the_landing_aborts_although_another_pad_is_in_view",
+		autopilot.get_state() == AutopilotScript.State.ABORTED,
+		"state = %s after %.1f s with pad 2 reported throughout" % [
+			AutopilotScript.state_text(autopilot.get_state()), elapsed])
+	_check("it_aborts_for_the_lost_detection_not_something_else",
+		autopilot.get_abort_reason() == AutopilotScript.Abort.DETECTION_LOST,
+		"reason = %s" % AutopilotScript.abort_text(autopilot.get_abort_reason()))
+	_check("control_comes_back_to_the_player",
+		not drone.is_under_automatic_control(),
+		"automatic control after the abort: %s" % str(drone.is_under_automatic_control()))
+
+	scene.queue_free()
+	await process_frame
+	_done("_another_pad_in_frame_cannot_keep_a_lost_landing_alive")
+
+## The number is a key, not an identity, and this is the case that proves the
+## autopilot knows the difference.
+##
+## Found in review. The client releases a number after its grace period and
+## hands it to the next new pad; an approach waits longer than that before
+## giving up. In the window between, a pad entering frame took the freed number
+## and the autopilot adopted it as the pad the player had chosen - the target
+## walked 14.68 m onto it, and an approach that should have aborted at 3.03 s
+## was still running at 8.02 s. Matching on the client's never-reused track_id
+## instead of the number is what closes it, and this is what would notice if
+## that ever went back to matching on the number.
+func _a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var helipad: Node3D = built[4]
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), Vector3(0.0, 25.0, 40.0)
+	)
+	rig.fpv_pitch_degrees = -32.0
+	for _frame in range(6):
+		await process_frame
+
+	var chosen_box := _live_box(rig, helipad)
+	autopilot.report_detections([_detection(chosen_box, 0.9, 1, 11)])
+	await process_frame
+	_check("the_landing_started_for_the_recycled_number_case",
+		autopilot.select(1), "selected %d" % autopilot.get_selected_number())
+	var chosen_target: Vector3 = autopilot.get_target()
+
+	# A DIFFERENT pad, reported under the very same number 1 - which is exactly
+	# what the client does once the chosen pad's number has been released - but
+	# carrying its own identity. Offset well inside the 12 m jump bound, so
+	# nothing but the identity check can refuse it.
+	var impostor := Rect2i(
+		chosen_box.position + Vector2i(int(chosen_box.size.x * 0.6), 0), chosen_box.size
+	)
+	var elapsed := 0.0
+	var frames := 0
+	while autopilot.is_running() and frames < 900:
+		autopilot.report_detections([_detection(impostor, 0.85, 1, 22)])
+		await process_frame
+		elapsed += autopilot.get_process_delta_time()
+		frames += 1
+
+	var drifted: float = autopilot.get_target().distance_to(chosen_target)
+	_check("an_inherited_number_never_moves_the_target",
+		drifted <= 0.5,
+		"target moved %.2f m onto a pad reported under the chosen number" % drifted)
+	_check("an_inherited_number_cannot_keep_the_landing_alive",
+		autopilot.get_state() == AutopilotScript.State.ABORTED,
+		"state = %s after %.1f s of a different pad reported as number 1" % [
+			AutopilotScript.state_text(autopilot.get_state()), elapsed])
+	_check("it_aborts_because_its_own_pad_was_lost",
+		autopilot.get_abort_reason() == AutopilotScript.Abort.DETECTION_LOST,
+		"reason = %s" % AutopilotScript.abort_text(autopilot.get_abort_reason()))
+
+	scene.queue_free()
+	await process_frame
+	_done("_a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad")
+
+## R1-02. A landing already running must not be replaced by pressing another
+## number: the drone would swap targets mid-flight with no cancel, no announced
+## state change, and the pad it was descending onto simply abandoned.
+func _a_second_number_cannot_hijack_a_running_landing() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var near: Node3D = built[4]
+	var far := scene.get_node("HelipadRoofLow") as Node3D
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(-1.0, -0.55, -1.0).normalized(), Vector3.UP),
+		Vector3(22.0, 52.0, 22.0)
+	)
+	rig.fpv_pitch_degrees = -30.0
+	for _frame in range(6):
+		await process_frame
+	var near_box := _live_box(rig, near)
+	var far_box := _live_box(rig, far)
+	if near_box.size.x <= 0 or far_box.size.x <= 0:
+		_check("two_pads_are_visible_for_the_hijack_case", false,
+			"near %s far %s" % [str(near_box), str(far_box)])
+		scene.queue_free()
+		await process_frame
+		_done("_a_second_number_cannot_hijack_a_running_landing")
+		return
+
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	_check("the_first_landing_started", autopilot.select(1), "selected %d" % autopilot.get_selected_number())
+	var first_target: Vector3 = autopilot.get_target()
+
+	# Both pads keep being reported, so pad 2 is genuinely still on offer as far
+	# as the detector is concerned - only the autopilot's own state may refuse.
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	_check("a_second_number_is_refused_while_a_landing_runs",
+		not autopilot.select(2), "select(2) mid-landing -> selected %d" % autopilot.get_selected_number())
+	_check("the_running_landing_keeps_its_own_pad",
+		autopilot.get_selected_number() == 1
+			and autopilot.get_target().distance_to(first_target) <= 0.5,
+		"selected = %d, target moved %.2f m" % [
+			autopilot.get_selected_number(),
+			autopilot.get_target().distance_to(first_target)])
+	_check("nothing_is_on_offer_while_a_landing_runs",
+		autopilot.get_selectable_numbers().is_empty(),
+		"selectable = %s" % str(autopilot.get_selectable_numbers()))
+
+	autopilot.cancel()
+	scene.queue_free()
+	await process_frame
+	_done("_a_second_number_cannot_hijack_a_running_landing")
+
+
+## R1-03. Past the ninth pad there is no key, so there is nothing to press. Such
+## a pad is still drawn - the overlay reports what it was given - but it must
+## never become something the autopilot will fly to.
+func _a_pad_with_no_number_is_not_offered_and_not_selectable() -> void:
+	var built := await _scene_with_autopilot()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[2]
+	var rig: Node3D = built[3]
+	var helipad: Node3D = built[4]
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), Vector3(0.0, 25.0, 40.0)
+	)
+	rig.fpv_pitch_degrees = -32.0
+	for _frame in range(6):
+		await process_frame
+	var box := _live_box(rig, helipad)
+
+	autopilot.report_detections([_detection(box, 0.9, 0, 0)])
+	await process_frame
+	_check("an_unnumbered_pad_is_not_on_offer",
+		autopilot.get_selectable_numbers().is_empty(),
+		"selectable = %s" % str(autopilot.get_selectable_numbers()))
+	_check("an_unnumbered_pad_cannot_be_selected",
+		not autopilot.select(0) and autopilot.get_state() == AutopilotScript.State.IDLE,
+		"state = %s" % AutopilotScript.state_text(autopilot.get_state()))
+
+	# The control: the identical pad WITH a number is offered, so the check
+	# above cannot pass merely because the pad was never visible.
+	autopilot.report_detections([_detection(box, 0.9, 1)])
+	await process_frame
+	_check("the_control_that_the_same_pad_with_a_number_is_offered",
+		autopilot.get_selectable_numbers() == [1],
+		"selectable = %s" % str(autopilot.get_selectable_numbers()))
+
+	scene.queue_free()
+	await process_frame
+	_done("_a_pad_with_no_number_is_not_offered_and_not_selectable")
+
+## A-FUNCTIONAL names roof pads specifically, and until this case existed no
+## gate ever completed a landing on one - the roof pads were placed, measured
+## and detected, but never flown to.
+##
+## The estimator is surface-agnostic by construction: it raycasts and takes
+## whatever it hits, with no assumption that the ground is at y = 0. This case
+## is what turns that from an argument into a measurement, at all three heights,
+## because "it should work" is exactly the claim the ground-probe defect in the
+## previous phase disproved.
+func _a_landing_completes_on_a_roof_pad_at_every_height() -> void:
+	var roofs := [
+		["HelipadRoofLow", Vector3(-42.0, 12.0, -42.0)],
+		["HelipadRoofMid", Vector3(46.0, 20.0, 32.0)],
+		["HelipadRoofHigh", Vector3(-48.0, 34.0, 28.0)],
+	]
+	for entry in roofs:
+		var pad_name: String = entry[0]
+		var pad_at: Vector3 = entry[1]
+		var built := await _scene_with_autopilot()
+		var scene: Node = built[0]
+		var autopilot: Node = built[1]
+		var drone: CharacterBody3D = built[2]
+		var rig: Node3D = built[3]
+		var pad := scene.get_node(pad_name) as Node3D
+
+		# Back and above the pad, looking at it. Approach altitude is measured
+		# from the pad, not from the ground, which is the whole point.
+		var start := pad_at + Vector3(0.0, 13.0, 34.0)
+		drone.global_transform = Transform3D(
+			Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), start
+		)
+		rig.fpv_pitch_degrees = -22.0
+		for _frame in range(6):
+			await process_frame
+
+		var box := _live_box(rig, pad)
+		if box.size.x <= 0:
+			_check("%s_is_in_shot_from_its_approach_pose" % pad_name, false,
+				"no box for %s from %s" % [pad_name, str(start)])
+			scene.queue_free()
+			await process_frame
+			continue
+
+		autopilot.report_detections([_detection(box, 0.9, 1)])
+		await process_frame
+		_check("%s_offers_a_landing" % pad_name, autopilot.select(1),
+			"pad %.1f m up, select(1) -> %s" % [pad_at.y, autopilot.get_selected_number() == 1])
+
+		var flight := await _fly(autopilot, drone, rig, pad, 90.0)
+		var landed := drone.global_position
+		var off := Vector2(landed.x - pad_at.x, landed.z - pad_at.z).length()
+		_check("%s_reaches_touchdown" % pad_name,
+			autopilot.get_state() == AutopilotScript.State.LANDED,
+			"ended in %s after %.1f s (%d detections, %d losses)" % [
+				AutopilotScript.state_text(autopilot.get_state()),
+				flight["elapsed"], flight["detections"], flight["losses"]])
+		_check("%s_touchdown_is_on_the_pad" % pad_name, off < 3.5,
+			"%.2f m from the pad centre, against half a 7.0 m pad radius" % off)
+		# On the ROOF, not on the ground far below it. A landing that fell
+		# through would still be "near the pad" in x and z.
+		_check("%s_touchdown_is_at_roof_height" % pad_name,
+			absf(landed.y - (pad_at.y + 0.2)) < 1.5,
+			"touched down at y=%.2f, roof surface is y=%.2f" % [landed.y, pad_at.y + 0.2])
+
+		scene.queue_free()
+		await process_frame
+	_done("_a_landing_completes_on_a_roof_pad_at_every_height")
+
+## The other half of the identity seam, and until this case existed it was
+## gated nowhere.
+##
+## Every other landing case fabricates its detections: the helper builds a
+## TrackedDetection with track_id defaulted to the number, so the client's own
+## _assign_numbers never ran into a landing anywhere in the suite. Review
+## measured what that hid - emitting NO_TRACK instead of a real identity passed
+## all fifteen gates, while on the shipped scene every landing aborted at 3.01 s
+## after 437 real polls with the pad in plain sight.
+##
+## So this drives the REAL client through its own HTTP response handler, with a
+## real service-shaped body, and lets the identities it assigns be the ones the
+## landing runs on. Nothing here builds a detection by hand.
+func _a_landing_runs_on_the_identities_the_shipped_client_assigns() -> void:
+	var built := await _shipped_scene()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[4]
+	var rig: Node3D = built[5]
+	var helipad: Node3D = built[6]
+	var client: Node = scene.get_node_or_null("HUD/HelipadDetectionClient")
+	if client == null:
+		_check("the_shipped_scene_has_a_client_for_the_seam_case", false,
+			"HUD/HelipadDetectionClient missing")
+		scene.queue_free()
+		await process_frame
+		_done("_a_landing_runs_on_the_identities_the_shipped_client_assigns")
+		return
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), Vector3(0.0, 25.0, 40.0)
+	)
+	rig.fpv_pitch_degrees = -32.0
+	for _frame in range(6):
+		await process_frame
+
+	_publish_through_client(client, _live_box(rig, helipad))
+	await process_frame
+	_check("the_clients_own_answer_puts_a_pad_on_offer",
+		autopilot.get_selectable_numbers() == [1],
+		"selectable = %s" % str(autopilot.get_selectable_numbers()))
+	_check("a_landing_starts_from_the_clients_own_answer",
+		autopilot.select(1), "select(1) on the client-published pad -> selected %d" % autopilot.get_selected_number())
+
+	# Flown entirely on what the client publishes. If the identities it assigns
+	# were not real, the selected pad would stop matching and this would abort
+	# with the pad still in shot.
+	var step := 1.0 / float(Engine.physics_ticks_per_second)
+	var elapsed := 0.0
+	var since := 0.4
+	var polls := 0
+	while elapsed < 90.0 and autopilot.is_running():
+		since += step
+		if since >= 0.4:
+			since = 0.0
+			var box := _live_box(rig, helipad)
+			if box.size == Vector2i.ZERO:
+				_publish_empty_through_client(client)
+			else:
+				polls += 1
+				_publish_through_client(client, box)
+		await physics_frame
+		elapsed += step
+
+	_check("the_landing_completes_on_the_clients_identities",
+		autopilot.get_state() == AutopilotScript.State.LANDED,
+		"state = %s after %.2f s and %d real client answers" % [
+			AutopilotScript.state_text(autopilot.get_state()), elapsed, polls])
+	var off := Vector2(
+		drone.global_position.x - helipad.global_position.x,
+		drone.global_position.z - helipad.global_position.z
+	).length()
+	_check("it_touches_down_on_the_pad_via_the_client", off < 3.5,
+		"%.2f m from the pad centre" % off)
+
+	scene.queue_free()
+	await process_frame
+	_done("_a_landing_runs_on_the_identities_the_shipped_client_assigns")
+
+
+## Feeds one real service answer through the client's own response handler, so
+## the numbering and identity the landing runs on are the client's own.
+func _publish_through_client(client: Node, box: Rect2i) -> void:
+	var body := JSON.stringify({
+		"target_class_name": "helipad",
+		"found": true,
+		"box": {
+			"x": box.position.x, "y": box.position.y,
+			"width": box.size.x, "height": box.size.y,
+		},
+		"confidence": 0.9,
+		"detections": [{
+			"class_name": "helipad",
+			"confidence": 0.9,
+			"box": {
+				"x": box.position.x, "y": box.position.y,
+				"width": box.size.x, "height": box.size.y,
+			},
+		}],
+	}).to_utf8_buffer()
+	client._request_in_flight = true
+	client._on_request_completed(
+		HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), body
+	)
+
+
+func _publish_empty_through_client(client: Node) -> void:
+	var body := JSON.stringify({"target_class_name": "helipad", "found": false, "box": null, "confidence": 0.0}).to_utf8_buffer()
+	client._request_in_flight = true
+	client._on_request_completed(
+		HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), body
+	)
+
+## Which key was pressed must decide which pad is flown to.
+##
+## Every key case in this suite pressed 1, and every landing case called
+## select() directly, so nothing anywhere watched the step between the two:
+## review measured that replacing select(number) with select(1) in the HUD -
+## the exact inversion of this feature - passed twelve of twelve gates. Pads are
+## chosen here by pressing their own keys, through the viewport, so the digit
+## that reaches the autopilot is the digit the player pressed.
+func _the_key_pressed_decides_which_pad_is_flown_to() -> void:
+	var built := await _shipped_scene()
+	var scene: Node = built[0]
+	var autopilot: Node = built[1]
+	var drone: CharacterBody3D = built[4]
+	var rig: Node3D = built[5]
+	var near: Node3D = built[6]
+	var far := scene.get_node("HelipadRoofLow") as Node3D
+
+	drone.global_transform = Transform3D(
+		Basis.looking_at(Vector3(-1.0, -0.55, -1.0).normalized(), Vector3.UP),
+		Vector3(22.0, 52.0, 22.0)
+	)
+	rig.fpv_pitch_degrees = -30.0
+	for _frame in range(6):
+		await process_frame
+	var near_box := _live_box(rig, near)
+	var far_box := _live_box(rig, far)
+	if near_box.size.x <= 0 or far_box.size.x <= 0:
+		_check("two_pads_are_visible_for_the_key_dispatch_case", false,
+			"near %s far %s" % [str(near_box), str(far_box)])
+		scene.queue_free()
+		await process_frame
+		_done("_the_key_pressed_decides_which_pad_is_flown_to")
+		return
+
+	# Pad 2 is the roof pad, and its estimate is far from pad 1's, so a landing
+	# started for the wrong one is visible in the target rather than subtle.
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	_check("both_pads_are_on_offer_before_the_key",
+		autopilot.get_selectable_numbers() == [1, 2],
+		"selectable = %s" % str(autopilot.get_selectable_numbers()))
+
+	await _press(KEY_2)
+	_check("pressing_2_selects_pad_2",
+		autopilot.get_selected_number() == 2,
+		"selected %d after pressing 2" % autopilot.get_selected_number())
+	var flown_to: Vector3 = autopilot.get_target()
+	var to_far := flown_to.distance_to(far.global_position)
+	var to_near := flown_to.distance_to(near.global_position)
+	_check("pressing_2_flies_to_pad_2_and_not_to_pad_1",
+		to_far < to_near,
+		"target is %.2f m from pad 2 and %.2f m from pad 1" % [to_far, to_near])
+
+	autopilot.cancel()
+	autopilot.reset()
+	await process_frame
+
+	# And the other way round, so the case cannot pass by always choosing the
+	# roof pad either.
+	near_box = _live_box(rig, near)
+	far_box = _live_box(rig, far)
+	autopilot.report_detections([_detection(near_box, 0.9, 1), _detection(far_box, 0.8, 2)])
+	await process_frame
+	await _press(KEY_1)
+	_check("pressing_1_selects_pad_1",
+		autopilot.get_selected_number() == 1,
+		"selected %d after pressing 1" % autopilot.get_selected_number())
+	var flown_to_1: Vector3 = autopilot.get_target()
+	_check("pressing_1_flies_to_pad_1_and_not_to_pad_2",
+		flown_to_1.distance_to(near.global_position)
+			< flown_to_1.distance_to(far.global_position),
+		"target is %.2f m from pad 1 and %.2f m from pad 2" % [
+			flown_to_1.distance_to(near.global_position),
+			flown_to_1.distance_to(far.global_position)])
+
+	autopilot.cancel()
+	scene.queue_free()
+	await process_frame
+	_done("_the_key_pressed_decides_which_pad_is_flown_to")

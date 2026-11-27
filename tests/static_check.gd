@@ -27,8 +27,18 @@ const REQUIRED_ACTIONS: Dictionary = {
 	"toggle_settings": KEY_TAB,
 	"fpv_pitch_up": KEY_UP,
 	"fpv_pitch_down": KEY_DOWN,
-	"approve_landing": KEY_ENTER,
 	"cancel_landing": KEY_X,
+	# One key per selectable pad. Pinned individually rather than generated in
+	# a loop so a missing or misbound single key is named in the failure.
+	"select_target_1": KEY_1,
+	"select_target_2": KEY_2,
+	"select_target_3": KEY_3,
+	"select_target_4": KEY_4,
+	"select_target_5": KEY_5,
+	"select_target_6": KEY_6,
+	"select_target_7": KEY_7,
+	"select_target_8": KEY_8,
+	"select_target_9": KEY_9,
 }
 
 
@@ -89,9 +99,166 @@ func _readme_command_count_failures() -> Array[String]:
 	return failures
 
 
+## Every node the auto-landing gates are calibrated against, with the transform
+## and collider size it had before the multi-target map work.
+##
+## tests/auto_landing_unit_test.gd measures against this geometry directly - its
+## roof-edge case reads Building7's roof at y=30.00 and its +x edge at x=43.60,
+## its estimator sweep flies five poses at the origin pad, and its occlusion
+## case depends on Building2 standing exactly where it does. New world content
+## is free to be added around all of that, but moving, resizing or renaming any
+## of it would silently invalidate a suite that has been through thirteen formal
+## review passes, without that suite necessarily noticing. So it is pinned here.
+const PREEXISTING_BODIES: Dictionary = {
+	"Buildings/Building1": [Vector3(-22, 7, -18), Vector3(8, 14, 8)],
+	"Buildings/Building2": [Vector3(18, 11, -26), Vector3(10, 22, 10)],
+	"Buildings/Building3": [Vector3(30, 4.5, 8), Vector3(9, 9, 12)],
+	"Buildings/Building4": [Vector3(-30, 8.5, 14), Vector3(12, 17, 9)],
+	"Buildings/Building5": [Vector3(6, 5.5, 34), Vector3(14, 11, 10)],
+	"Buildings/Building6": [Vector3(-14, 13, 40), Vector3(8, 26, 8)],
+	"Buildings/Building7": [Vector3(40, 15, -8), Vector3(7, 30, 7)],
+}
+
+## The trees, pinned for position only: their colliders are shared sub-resources
+## and one shape change would show up on every tree at once, which the scene
+## load already exercises.
+const PREEXISTING_TREES: Dictionary = {
+	"Trees/Tree1": Vector3(-10, 0, -9),
+	"Trees/Tree2": Vector3(12, 0, -7),
+	"Trees/Tree3": Vector3(-17, 0, 6),
+	"Trees/Tree4": Vector3(15, 0, 17),
+	"Trees/Tree5": Vector3(-7, 0, 24),
+	"Trees/Tree6": Vector3(24, 0, 27),
+	"Trees/Tree7": Vector3(-26, 0, -4),
+	"Trees/Tree8": Vector3(33, 0, 24),
+}
+
+
+## Checks that nothing the auto-landing gates measure against has moved.
+func _preexisting_geometry_failures() -> Array[String]:
+	var failures: Array[String] = []
+	var packed := load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return ["main scene could not be loaded to check its pre-existing geometry"]
+	var scene := packed.instantiate()
+	if scene == null:
+		return ["main scene could not be instantiated to check its pre-existing geometry"]
+
+	for path in PREEXISTING_BODIES:
+		var expected: Array = PREEXISTING_BODIES[path]
+		var node := scene.get_node_or_null(NodePath(path)) as Node3D
+		if node == null:
+			failures.append("pre-existing node is gone: %s" % path)
+			continue
+		if not node.position.is_equal_approx(expected[0]):
+			failures.append(
+				"pre-existing node %s moved: at %s, expected %s"
+				% [path, node.position, expected[0]]
+			)
+		var shape := node.get_node_or_null("CollisionShape3D") as CollisionShape3D
+		var box := shape.shape as BoxShape3D if shape != null else null
+		if box == null:
+			failures.append("pre-existing node %s lost its box collider" % path)
+		elif not box.size.is_equal_approx(expected[1]):
+			failures.append(
+				"pre-existing node %s resized: %s, expected %s"
+				% [path, box.size, expected[1]]
+			)
+
+	for path in PREEXISTING_TREES:
+		var node_tree := scene.get_node_or_null(NodePath(path)) as Node3D
+		if node_tree == null:
+			failures.append("pre-existing node is gone: %s" % path)
+		elif not node_tree.position.is_equal_approx(PREEXISTING_TREES[path]):
+			failures.append(
+				"pre-existing node %s moved: at %s, expected %s"
+				% [path, node_tree.position, PREEXISTING_TREES[path]]
+			)
+
+	# The ground pad is the origin every estimator measurement is stated against.
+	var pad := scene.get_node_or_null("Helipad") as Node3D
+	if pad == null:
+		failures.append("the ground Helipad is gone")
+	elif not pad.position.is_equal_approx(Vector3.ZERO):
+		failures.append("the ground Helipad moved to %s, expected the origin" % pad.position)
+
+	scene.free()
+	return failures
+
+
+## Every selection key the project declares must actually be read.
+##
+## The HUD loops 1..MAX_SELECTABLE to decide which select_target_N actions it
+## listens for, and the client caps numbering at its own MAX_NUMBER. Those three
+## numbers have to agree: lowering the HUD's cap silently kills the keys above
+## it - the actions still exist, static_check still finds them bound, and a
+## player pressing 7 on a pad labelled 7 gets nothing. Cutting it from 9 to 4
+## passed every gate in the suite before this check existed.
+func _every_declared_key_is_actually_read_failures() -> Array[String]:
+	var failures: Array[String] = []
+	var declared := 0
+	for action in REQUIRED_ACTIONS:
+		if str(action).begins_with("select_target_"):
+			declared += 1
+	var hud_cap: int = load("res://scripts/auto_landing_hud.gd").get("MAX_SELECTABLE")
+	var client_cap: int = load("res://scripts/helipad_detection_client.gd").get("MAX_NUMBER")
+	if hud_cap != declared:
+		failures.append(
+			("AutoLandingHud reads keys 1..%d but the project declares %d select_target "
+			+ "actions; the keys above %d are dead") % [hud_cap, declared, hud_cap]
+		)
+	if client_cap != declared:
+		failures.append(
+			("HelipadDetectionClient numbers pads up to %d but the project declares %d "
+			+ "select_target actions") % [client_cap, declared]
+		)
+	return failures
+
+
+## A pad's identity must outlive the landing that depends on it.
+##
+## HelipadDetectionClient releases a number AND its identity after
+## get_number_grace_seconds(); AutoLandingController waits
+## detection_timeout_seconds before abandoning an approach whose pad it has
+## stopped seeing. If the identity expires first there is a window in which the
+## approach is still alive but its pad is no longer the pad it selected - which
+## is how a landing came to follow a pad the player never chose, 14.68 m off
+## target, and to keep running at 8.02 s when it should have aborted at 3.03 s.
+## Asserted here rather than commented in either file, because it is a
+## relationship between two nodes and neither owns it alone.
+func _identity_outlives_the_landing_failures() -> Array[String]:
+	var failures: Array[String] = []
+	var packed := load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return ["main scene could not be loaded to check the identity lifetime"]
+	var scene := packed.instantiate()
+	var client := scene.get_node_or_null("HUD/HelipadDetectionClient")
+	var autopilot := scene.get_node_or_null("AutoLandingController")
+	if client == null or autopilot == null:
+		failures.append(
+			"main scene is missing the detection client or the autopilot, so the "
+			+ "identity lifetime cannot be checked"
+		)
+		scene.free()
+		return failures
+	var grace: float = client.call("get_number_grace_seconds")
+	var patience: float = autopilot.get("detection_timeout_seconds")
+	if grace <= patience:
+		failures.append(
+			("a pad's identity expires after %.2f s but a landing waits %.2f s for it; "
+			+ "the identity must outlive the landing or a recycled number can be "
+			+ "adopted as the selected pad") % [grace, patience]
+		)
+	scene.free()
+	return failures
+
+
 func _initialize() -> void:
 	var failures: Array[String] = []
 	failures.append_array(_readme_command_count_failures())
+	failures.append_array(_preexisting_geometry_failures())
+	failures.append_array(_identity_outlives_the_landing_failures())
+	failures.append_array(_every_declared_key_is_actually_read_failures())
 
 	# This gate runs as a script itself. Re-parsing the running script - either
 	# through GDScript.reload() or through a CACHE_MODE_IGNORE load - crashes the

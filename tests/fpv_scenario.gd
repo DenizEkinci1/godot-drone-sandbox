@@ -10,7 +10,59 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd
 
-const EVIDENCE_PATH := "res://test-output/E2E1.json"
+const DEFAULT_EVIDENCE_NAME := "E2E1.json"
+const DEFAULT_SCENARIO_ID := "E2E1"
+const DEFAULT_RESULT_LABEL := "FPV_SCENARIO"
+const SCENARIO_COMMAND := "bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Every gate a borrowing contract runs carries this pair, under one rule: a gate
+## run under a borrowing contract writes under that contract's namespace. The
+## default is left exactly as it was, so the owning contract's own flagless
+## reproduction command is untouched. Review pass 12 found four FG5 members
+## writing their owners' sealed artifacts while only two had the flag; this gate
+## is in FG3 and had the same exposure, which is the group the pass-12 finding
+## did not name.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record. A run told to write somewhere else is
+## not the owning contract's scenario and must not claim to be it.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return DEFAULT_SCENARIO_ID
+
+
+## The invocation that produced this artifact, flags and all.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "res://test-output/%s" % _requested_evidence_name()
+
+
+## The result line's prefix: unchanged for the flagless run, so the owning
+## contract's logs read as they always did.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return DEFAULT_RESULT_LABEL
+	return _requested_scenario_id()
+
 const SHADER_UNIFORMS: Array[String] = [
 	"scanline_strength", "scanline_density", "noise_strength",
 ]
@@ -25,10 +77,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	_evidence["scenario_id"] = "E2E1"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-FPV-WIRING"
-	_evidence["command"] = "bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd"
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
@@ -78,7 +130,7 @@ func _run() -> void:
 	if not missing.is_empty():
 		for path in missing:
 			printerr("FAIL: expected node missing or of the wrong type -> %s" % path)
-		print("FPV_SCENARIO_RESULT=FAIL checks=0 failures=%d" % missing.size())
+		print("%s_RESULT=FAIL checks=0 failures=%d" % [_result_label(), missing.size()])
 		quit(1)
 		return
 
@@ -108,7 +160,8 @@ func _run() -> void:
 
 	for failure in _failures:
 		printerr("FAIL: %s" % failure)
-	print("FPV_SCENARIO_RESULT=%s checks=%d failures=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	quit(1 if _failures.size() > 0 else 0)
@@ -173,7 +226,25 @@ func _the_panel_behaves_across_window_sizes(
 	var hidden_at: Array[int] = []
 	var visible_at: Array[int] = []
 	# Widths with room for the panel beside the space reserved for the HUD.
-	var must_be_visible := [1920, 1280, 1024, 800]
+	#
+	# Derived from the panel's own exports rather than listed. This was a fixed
+	# list once, written when the feed was 320x180, and it went stale the moment
+	# the feed grew to 480x270: at an 800 px window the enlarged panel genuinely
+	# does not fit beside the 340 px reserved for the readout, so it hides
+	# itself - which is the behaviour it was built to have, not a fault. A list
+	# cannot tell those two apart; this arithmetic can, and it is the panel's
+	# own arithmetic.
+	var border: float = float(panel.get("border_width"))
+	var outer_width: float = float((panel.get("panel_size") as Vector2i).x) + border * 2.0
+	var margin_x: float = float((panel.get("panel_margin") as Vector2i).x)
+	var needed := int(ceil(outer_width + margin_x + float(panel.get("reserved_left_px"))))
+	var must_be_visible: Array[int] = []
+	for candidate in [1920, 1280, 1024, 800, 640, 500, 400]:
+		if candidate >= needed:
+			must_be_visible.append(candidate)
+	_check("the_visibility_threshold_is_inside_the_widths_this_case_sweeps",
+		not must_be_visible.is_empty() and must_be_visible.size() < 7,
+		"panel needs %d px; widths that must show it: %s" % [needed, str(must_be_visible)])
 	for width in [1920, 1280, 1024, 800, 640, 500, 400]:
 		root.size = Vector2i(width, 720)
 		await process_frame
@@ -303,7 +374,7 @@ func _write_evidence() -> bool:
 	if DirAccess.make_dir_recursive_absolute(directory) != OK and not DirAccess.dir_exists_absolute(directory):
 		printerr("evidence directory could not be created: %s" % directory)
 		return false
-	var path := ProjectSettings.globalize_path(EVIDENCE_PATH)
+	var path := ProjectSettings.globalize_path(_evidence_path())
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		printerr("evidence file could not be opened: error %d" % FileAccess.get_open_error())
@@ -316,10 +387,13 @@ func _write_evidence() -> bool:
 		return false
 	var round_trip = JSON.parse_string(written.get_as_text())
 	written.close()
-	if typeof(round_trip) != TYPE_DICTIONARY or round_trip.get("scenario_id") != "E2E1":
+	if (
+		typeof(round_trip) != TYPE_DICTIONARY
+		or round_trip.get("scenario_id") != _requested_scenario_id()
+	):
 		printerr("evidence file did not round-trip")
 		return false
-	print("  evidence: %s (round-trip verified)" % EVIDENCE_PATH)
+	print("  evidence: %s (round-trip verified)" % _evidence_path())
 	return true
 
 

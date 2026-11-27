@@ -1,11 +1,11 @@
 extends SceneTree
 ##
-## E2E1 - integrated flight scenario against the real assembled world.
+## E2E2 - integrated flight scenario against the real assembled world.
 ##
 ## Loads res://scenes/main.tscn into a live SceneTree, flies it with the real
 ## InputMap actions, and checks the things that only exist once ground, blocks,
 ## helipad, drone and HUD are wired together. Writes machine-readable proof to
-## test-output/E2E1.json.
+## test-output/E2E2.json.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd
 
@@ -17,7 +17,59 @@ const MOVEMENT_ACTIONS: Array[String] = [
 	"move_forward", "move_back", "move_left", "move_right",
 	"move_up", "move_down", "boost", "reset_drone",
 ]
-const EVIDENCE_PATH := "res://test-output/E2E2.json"
+const DEFAULT_EVIDENCE_NAME := "E2E2.json"
+const DEFAULT_SCENARIO_ID := "E2E2"
+const DEFAULT_RESULT_LABEL := "SCENARIO"
+const SCENARIO_COMMAND := "bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Every gate a borrowing contract runs carries this pair, under one rule: a gate
+## run under a borrowing contract writes under that contract's namespace. The
+## default is left exactly as it was, so the owning contract's own flagless
+## reproduction command is untouched. Review pass 12 found four FG5 members
+## writing their owners' sealed artifacts while only two had the flag; this gate
+## is in FG3 and had the same exposure, which is the group the pass-12 finding
+## did not name.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record. A run told to write somewhere else is
+## not the owning contract's scenario and must not claim to be it.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return DEFAULT_SCENARIO_ID
+
+
+## The invocation that produced this artifact, flags and all.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "res://test-output/%s" % _requested_evidence_name()
+
+
+## The result line's prefix: unchanged for the flagless run, so the owning
+## contract's logs read as they always did.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return DEFAULT_RESULT_LABEL
+	return _requested_scenario_id()
+
 
 var _failures: Array[String] = []
 var _checks: int = 0
@@ -32,7 +84,7 @@ func _run() -> void:
 	var main_scene_path := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if main_scene_path.is_empty() or not ResourceLoader.exists(main_scene_path):
 		printerr("FAIL: declared main scene is missing: %s" % main_scene_path)
-		print("SCENARIO_RESULT=FAIL checks=0 failures=1")
+		print("%s_RESULT=FAIL checks=0 failures=1" % _result_label())
 		quit(1)
 		return
 
@@ -43,7 +95,8 @@ func _run() -> void:
 	var drone := get_first_node_in_group("drone") as DroneScript
 	var hud := main.get_node_or_null("HUD")
 	_check("world_loads_with_a_drone", drone != null, "main scene: %s" % main_scene_path)
-	_check("world_loads_with_a_hud", hud != null, "HUD node present")
+	_check("world_loads_with_a_hud", hud != null,
+		"HUD node: %s" % ("present" if hud != null else "absent"))
 	if drone == null or hud == null:
 		_finish()
 		return
@@ -70,7 +123,8 @@ func _run() -> void:
 
 func _spawn_sits_over_the_helipad(main: Node, drone: DroneScript) -> void:
 	var helipad := main.get_node_or_null("Helipad") as Node3D
-	_check("helipad_is_in_the_world", helipad != null, "Helipad node present")
+	_check("helipad_is_in_the_world", helipad != null,
+		"Helipad node: %s" % ("present" if helipad != null else "absent"))
 	if helipad == null:
 		return
 	var offset := Vector2(
@@ -216,7 +270,8 @@ func _a_block_stops_forward_flight(
 	main: Node, drone: DroneScript, hull: CylinderShape3D
 ) -> void:
 	var block := main.get_node_or_null("Buildings/Building1") as StaticBody3D
-	_check("world_has_reference_blocks", block != null, "Buildings/Building1 present")
+	_check("world_has_reference_blocks", block != null,
+		"Buildings/Building1: %s" % ("present" if block != null else "absent"))
 	if block == null:
 		return
 	var box := ((block.get_node("CollisionShape3D") as CollisionShape3D).shape as BoxShape3D).size
@@ -535,10 +590,10 @@ func _the_reset_key_returns_the_drone_to_the_helipad(drone: DroneScript) -> void
 
 
 func _finish() -> void:
-	_evidence["scenario_id"] = "E2E2"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-FLIGHT"
-	_evidence["command"] = "bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd"
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	# entrypoint: the declared main scene loaded by the real engine.
@@ -555,10 +610,11 @@ func _finish() -> void:
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
 	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
 	if not _write_evidence():
-		_failures.append("evidence artifact could not be written and read back at %s" % EVIDENCE_PATH)
+		_failures.append("evidence artifact could not be written and read back at %s" % _evidence_path())
 	for failure in _failures:
 		printerr("FAIL: %s" % failure)
-	print("SCENARIO_RESULT=%s checks=%d failures=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	quit(1 if _failures.size() > 0 else 0)
@@ -568,7 +624,7 @@ func _finish() -> void:
 ## unwritable evidence directory fails the gate instead of leaving a green
 ## result pointing at an absent or stale artifact.
 func _write_evidence() -> bool:
-	var absolute := ProjectSettings.globalize_path(EVIDENCE_PATH)
+	var absolute := ProjectSettings.globalize_path(_evidence_path())
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	var file := FileAccess.open(absolute, FileAccess.WRITE)
 	if file == null:
@@ -582,10 +638,13 @@ func _write_evidence() -> bool:
 		return false
 	var parsed: Variant = JSON.parse_string(written.get_as_text())
 	written.close()
-	if not (parsed is Dictionary) or (parsed as Dictionary).get("scenario_id") != "E2E2":
+	if (
+		not (parsed is Dictionary)
+		or (parsed as Dictionary).get("scenario_id") != _requested_scenario_id()
+	):
 		printerr("FAIL: evidence did not round-trip from %s" % absolute)
 		return false
-	print("  evidence: %s (round-trip verified)" % EVIDENCE_PATH)
+	print("  evidence: %s (round-trip verified)" % _evidence_path())
 	return true
 
 

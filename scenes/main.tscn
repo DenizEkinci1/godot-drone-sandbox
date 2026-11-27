@@ -1,4 +1,4 @@
-[gd_scene load_steps=38 format=3]
+[gd_scene load_steps=67 format=3]
 
 [ext_resource type="Script" path="res://scripts/session_controller.gd" id="1_session"]
 [ext_resource type="PackedScene" path="res://scenes/helipad.tscn" id="2_helipad"]
@@ -113,6 +113,92 @@ height = 2.4
 radius = 0.32
 [sub_resource type="SphereShape3D" id="Shape_canopy"]
 radius = 1.7
+
+[sub_resource type="StandardMaterial3D" id="Mat_asphalt"]
+albedo_color = Color(0.164706, 0.172549, 0.184314, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="Mat_car_blue"]
+albedo_color = Color(0.203922, 0.32549, 0.545098, 1)
+roughness = 0.45
+
+[sub_resource type="StandardMaterial3D" id="Mat_car_green"]
+albedo_color = Color(0.203922, 0.415686, 0.298039, 1)
+roughness = 0.45
+
+[sub_resource type="StandardMaterial3D" id="Mat_car_amber"]
+albedo_color = Color(0.717647, 0.588235, 0.223529, 1)
+roughness = 0.45
+
+[sub_resource type="StandardMaterial3D" id="Mat_car_slate"]
+albedo_color = Color(0.34902, 0.364706, 0.396078, 1)
+roughness = 0.45
+
+[sub_resource type="BoxMesh" id="Mesh_building8"]
+material = SubResource("Mat_concrete")
+size = Vector3(18, 12, 18)
+[sub_resource type="BoxShape3D" id="Shape_building8"]
+size = Vector3(18, 12, 18)
+[sub_resource type="BoxMesh" id="Mesh_building9"]
+material = SubResource("Mat_slate")
+size = Vector3(20, 20, 20)
+[sub_resource type="BoxShape3D" id="Shape_building9"]
+size = Vector3(20, 20, 20)
+[sub_resource type="BoxMesh" id="Mesh_building10"]
+material = SubResource("Mat_sand")
+size = Vector3(16, 34, 16)
+[sub_resource type="BoxShape3D" id="Shape_building10"]
+size = Vector3(16, 34, 16)
+[sub_resource type="BoxMesh" id="Mesh_building11"]
+material = SubResource("Mat_sand")
+size = Vector3(6, 8, 6)
+[sub_resource type="BoxShape3D" id="Shape_building11"]
+size = Vector3(6, 8, 6)
+[sub_resource type="BoxMesh" id="Mesh_building12"]
+material = SubResource("Mat_slate")
+size = Vector3(11, 18, 11)
+[sub_resource type="BoxShape3D" id="Shape_building12"]
+size = Vector3(11, 18, 11)
+[sub_resource type="BoxMesh" id="Mesh_building13"]
+material = SubResource("Mat_concrete")
+size = Vector3(9, 24, 9)
+[sub_resource type="BoxShape3D" id="Shape_building13"]
+size = Vector3(9, 24, 9)
+[sub_resource type="BoxMesh" id="Mesh_building14"]
+material = SubResource("Mat_concrete")
+size = Vector3(13, 10, 7)
+[sub_resource type="BoxShape3D" id="Shape_building14"]
+size = Vector3(13, 10, 7)
+[sub_resource type="BoxMesh" id="Mesh_building15"]
+material = SubResource("Mat_slate")
+size = Vector3(5, 6, 5)
+[sub_resource type="BoxShape3D" id="Shape_building15"]
+size = Vector3(5, 6, 5)
+
+[sub_resource type="BoxMesh" id="Mesh_road_west"]
+material = SubResource("Mat_asphalt")
+size = Vector3(55, 0.04, 7)
+[sub_resource type="BoxMesh" id="Mesh_road_east"]
+material = SubResource("Mat_asphalt")
+size = Vector3(7, 0.04, 90)
+[sub_resource type="BoxMesh" id="Mesh_road_north"]
+material = SubResource("Mat_asphalt")
+size = Vector3(117, 0.04, 7)
+
+[sub_resource type="BoxMesh" id="Mesh_car_blue"]
+material = SubResource("Mat_car_blue")
+size = Vector3(2, 1.5, 4.5)
+[sub_resource type="BoxMesh" id="Mesh_car_green"]
+material = SubResource("Mat_car_green")
+size = Vector3(2, 1.5, 4.5)
+[sub_resource type="BoxMesh" id="Mesh_car_amber"]
+material = SubResource("Mat_car_amber")
+size = Vector3(2, 1.5, 4.5)
+[sub_resource type="BoxMesh" id="Mesh_car_slate"]
+material = SubResource("Mat_car_slate")
+size = Vector3(2, 1.5, 4.5)
+[sub_resource type="BoxShape3D" id="Shape_car"]
+size = Vector3(2, 1.5, 4.5)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_session")
@@ -433,3 +519,306 @@ settings_store_path = NodePath("../SettingsStore")
 script = ExtResource("15_auto_landing_hud")
 autopilot_path = NodePath("../../AutoLandingController")
 settings_menu_path = NodePath("../SettingsMenu")
+
+[node name="Building8" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -42, 6, -42)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building8"]
+shape = SubResource("Shape_building8")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building8"]
+mesh = SubResource("Mesh_building8")
+
+[node name="Building9" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 46, 10, 32)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building9"]
+shape = SubResource("Shape_building9")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building9"]
+mesh = SubResource("Mesh_building9")
+
+[node name="Building10" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -48, 17, 28)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building10"]
+shape = SubResource("Shape_building10")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building10"]
+mesh = SubResource("Mesh_building10")
+
+[node name="Building11" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 4, -46)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building11"]
+shape = SubResource("Shape_building11")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building11"]
+mesh = SubResource("Mesh_building11")
+
+[node name="Building12" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8, 9, -38)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building12"]
+shape = SubResource("Shape_building12")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building12"]
+mesh = SubResource("Mesh_building12")
+
+[node name="Building13" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 48, 12, -26)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building13"]
+shape = SubResource("Shape_building13")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building13"]
+mesh = SubResource("Mesh_building13")
+
+[node name="Building14" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -46, 5, -10)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building14"]
+shape = SubResource("Shape_building14")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building14"]
+mesh = SubResource("Mesh_building14")
+
+[node name="Building15" type="StaticBody3D" parent="Buildings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 26, 3, 40)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Buildings/Building15"]
+shape = SubResource("Shape_building15")
+
+[node name="Mesh" type="MeshInstance3D" parent="Buildings/Building15"]
+mesh = SubResource("Mesh_building15")
+
+[node name="Tree9" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -38, 0, -20)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree9"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree9"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree9"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree9"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree10" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 48, 0, 8)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree10"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree10"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree10"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree10"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree11" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52, 0, 6)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree11"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree11"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree11"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree11"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree12" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 18, 0, 44)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree12"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree12"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree12"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree12"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree13" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -24, 0, 50)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree13"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree13"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree13"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree13"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree14" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 36, 0, -38)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree14"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree14"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree14"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree14"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree15" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 54)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree15"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree15"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree15"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree15"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Tree16" type="StaticBody3D" parent="Trees"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -58, 0, -18)
+
+[node name="TrunkCollider" type="CollisionShape3D" parent="Trees/Tree16"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+shape = SubResource("Shape_trunk")
+
+[node name="CanopyCollider" type="CollisionShape3D" parent="Trees/Tree16"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+shape = SubResource("Shape_canopy")
+
+[node name="Trunk" type="MeshInstance3D" parent="Trees/Tree16"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+mesh = SubResource("Mesh_trunk")
+
+[node name="Leaves" type="MeshInstance3D" parent="Trees/Tree16"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.5, 0)
+mesh = SubResource("Mesh_leaves")
+
+[node name="Roads" type="Node3D" parent="."]
+
+[node name="RoadWest" type="MeshInstance3D" parent="Roads"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -27.5, 0.02, -28)
+mesh = SubResource("Mesh_road_west")
+
+[node name="RoadEast" type="MeshInstance3D" parent="Roads"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 60, 0.02, 2.5)
+mesh = SubResource("Mesh_road_east")
+
+[node name="RoadNorth" type="MeshInstance3D" parent="Roads"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.5, 0.02, 48)
+mesh = SubResource("Mesh_road_north")
+
+[node name="Cars" type="Node3D" parent="."]
+
+[node name="Car1" type="StaticBody3D" parent="Cars"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -20, 0.75, -28)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Cars/Car1"]
+shape = SubResource("Shape_car")
+
+[node name="Mesh" type="MeshInstance3D" parent="Cars/Car1"]
+mesh = SubResource("Mesh_car_blue")
+
+[node name="Car2" type="StaticBody3D" parent="Cars"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -40, 0.75, -28)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Cars/Car2"]
+shape = SubResource("Shape_car")
+
+[node name="Mesh" type="MeshInstance3D" parent="Cars/Car2"]
+mesh = SubResource("Mesh_car_green")
+
+[node name="Car3" type="StaticBody3D" parent="Cars"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 60, 0.75, -20)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Cars/Car3"]
+shape = SubResource("Shape_car")
+
+[node name="Mesh" type="MeshInstance3D" parent="Cars/Car3"]
+mesh = SubResource("Mesh_car_amber")
+
+[node name="Car4" type="StaticBody3D" parent="Cars"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 60, 0.75, 20)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Cars/Car4"]
+shape = SubResource("Shape_car")
+
+[node name="Mesh" type="MeshInstance3D" parent="Cars/Car4"]
+mesh = SubResource("Mesh_car_slate")
+
+[node name="Car5" type="StaticBody3D" parent="Cars"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0.75, 48)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Cars/Car5"]
+shape = SubResource("Shape_car")
+
+[node name="Mesh" type="MeshInstance3D" parent="Cars/Car5"]
+mesh = SubResource("Mesh_car_blue")
+
+[node name="Car6" type="StaticBody3D" parent="Cars"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -30, 0.75, 48)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Cars/Car6"]
+shape = SubResource("Shape_car")
+
+[node name="Mesh" type="MeshInstance3D" parent="Cars/Car6"]
+mesh = SubResource("Mesh_car_green")
+
+[node name="HelipadRoofLow" parent="." instance=ExtResource("2_helipad")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -42, 12, -42)
+
+[node name="HelipadRoofMid" parent="." instance=ExtResource("2_helipad")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 46, 20, 32)
+
+[node name="HelipadRoofHigh" parent="." instance=ExtResource("2_helipad")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -48, 34, 28)

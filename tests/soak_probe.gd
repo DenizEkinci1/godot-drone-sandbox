@@ -32,7 +32,60 @@ extends SceneTree
 ## failure says which budget was exceeded and by how much rather than just
 ## "soak failed".
 
-const EVIDENCE_PATH := "res://test-output/FINAL-POLISH-SOAK.json"
+const DEFAULT_EVIDENCE_NAME := "FINAL-POLISH-SOAK.json"
+const DEFAULT_SCENARIO_ID := "E2E2"
+const DEFAULT_RESULT_LABEL := "SOAK"
+const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/soak_probe.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Every gate a borrowing contract runs carries this pair, under one rule: a gate
+## run under a borrowing contract writes under that contract's namespace. The
+## default is left exactly as it was, so the owning contract's own flagless
+## reproduction command is untouched. Review pass 12 found this gate among four
+## that still wrote their owners' sealed artifacts while only two had been given
+## the flag - a site-level fix mistaken for a class-level one.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record. A run told to write somewhere else is
+## not the owning contract's scenario and must not claim to be it.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return DEFAULT_SCENARIO_ID
+
+
+## The invocation that produced this artifact, flags and all. Recording the bare
+## command would have a redirected run claim to be the flagless one, whose
+## artifact is somebody else's proof.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "res://test-output/%s" % _requested_evidence_name()
+
+
+## The result line's prefix: unchanged for the flagless run, so the owning
+## contract's logs read as they always did.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return DEFAULT_RESULT_LABEL
+	return _requested_scenario_id()
+
 const TEST_SETTINGS_PATH := "user://__final_polish_soak_settings.cfg"
 
 ## Full duration. The acceptance criterion is a ten-minute uninterrupted run, so
@@ -160,14 +213,14 @@ func _run() -> void:
 		# Synthetic detection traffic, so the history and its panel are actually
 		# under load for the whole run rather than sitting empty.
 		if sighting_ends > 0.0 and elapsed >= sighting_ends:
-			client.detection_clear.emit()
+			client.detections_updated.emit([])
 			sighting_ends = -1.0
 		elif sighting_ends > 0.0:
 			# A sighting in progress keeps producing hits, which is what makes
 			# the episode logic and the panel repaint on every one of them.
-			client.detection_hit.emit(Rect2i(20, 20, 60, 60), 0.5 + fmod(elapsed, 0.4))
+			client.detections_updated.emit([_detection(Rect2i(20, 20, 60, 60), 0.5 + fmod(elapsed, 0.4))])
 		elif elapsed >= next_sighting:
-			client.detection_hit.emit(Rect2i(20, 20, 60, 60), 0.5)
+			client.detections_updated.emit([_detection(Rect2i(20, 20, 60, 60), 0.5)])
 			sighting_ends = elapsed + SIGHTING_HOLD_SECONDS
 			next_sighting = elapsed + SECONDS_PER_SIGHTING
 			sightings_driven += 1
@@ -199,7 +252,8 @@ func _run() -> void:
 	_evaluate(elapsed, sightings_driven)
 	_write_evidence(elapsed, sightings_driven)
 
-	print("SOAK_RESULT=%s checks=%d failures=%d samples=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d samples=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(), _samples.size(),
 	])
 	for failure in _failures:
@@ -305,10 +359,10 @@ func _evaluate(elapsed: float, sightings_driven: int) -> void:
 func _write_evidence(elapsed: float, sightings_driven: int) -> void:
 	var evidence := {
 		# Binding fields the contract's scenario record is checked against.
-		"scenario_id": "E2E2",
+		"scenario_id": _requested_scenario_id(),
 		"kind": "integrated-e2e",
 		"baseline_id": "BASELINE-FINAL-POLISH-SOAK",
-		"command": "bash tools/godot.sh --path . --script res://tests/soak_probe.gd",
+		"command": _actual_command(),
 		"real_runtime": true,
 		"mock_only": false,
 		"observed_layers": ["entrypoint", "business-authority", "persistence"],
@@ -339,12 +393,29 @@ func _write_evidence(elapsed: float, sightings_driven: int) -> void:
 		"samples": _samples,
 	}
 	DirAccess.make_dir_recursive_absolute(
-		ProjectSettings.globalize_path(EVIDENCE_PATH.get_base_dir())
+		ProjectSettings.globalize_path(_evidence_path().get_base_dir())
 	)
-	var file := FileAccess.open(EVIDENCE_PATH, FileAccess.WRITE)
+	var file := FileAccess.open(_evidence_path(), FileAccess.WRITE)
 	if file == null:
-		printerr("FAIL: cannot write evidence to %s" % EVIDENCE_PATH)
+		printerr("FAIL: cannot write evidence to %s" % _evidence_path())
 		return
 	file.store_string(JSON.stringify(evidence, "  "))
 	file.close()
-	print("  evidence: %s (%d samples)" % [EVIDENCE_PATH, _samples.size()])
+	print("  evidence: %s (%d samples)" % [_evidence_path(), _samples.size()])
+
+
+## Builds one entry of the set HelipadDetectionClient publishes.
+##
+## The client's own inner class rather than a stand-in, so these tests exercise
+## the same object the shipped consumers read - a Dictionary would not, since
+## GDScript has no dot access for one and every consumer reads .box/.confidence.
+func _detection(
+	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
+) -> Object:
+	# track_id defaults to the number, which gives each number one stable
+	# identity for the whole of a case - what these tests mean when they report
+	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
+	# different pad, passes a different track_id explicitly.
+	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
+		box, confidence, number, number if track_id < 0 else track_id
+	)

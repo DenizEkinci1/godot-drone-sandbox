@@ -61,8 +61,13 @@ from python_multipart.exceptions import FormParserError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from app.detector import DetectorSettings, ImageDecodeError, detect_helipad
-from app.yolo_detector import YoloDetectorSettings, detect_objects, load_model
+from app.detector import DetectorSettings, ImageDecodeError, detect_helipad_group
+from app.yolo_detector import (
+    YoloDetectorSettings,
+    assert_target_in_vocabulary,
+    detect_objects,
+    load_model,
+)
 
 SETTINGS = DetectorSettings()
 
@@ -105,7 +110,32 @@ if _DETECTOR_BACKEND == "yolo":
     # way an operator has to reproduce instead of seeing immediately in the
     # startup log. load_model's own ModelLoadError propagates uncaught here on
     # purpose.
-    load_model(_YOLO_SETTINGS)
+    _YOLO_MODEL = load_model(_YOLO_SETTINGS)
+    # The target class goes under the same startup rule as the weights, but ONLY
+    # when an operator actually chose it. A class the loaded model never reports
+    # could not be found by any frame, so an explicit YOLO_TARGET_CLASS_NAME
+    # that is absent from the model's vocabulary - "buss", "Bus", a label from
+    # another model's set - refuses to come up rather than answering a confident
+    # found=false forever. Review pass 12 found the "either it works or it is
+    # refused" promise holding only for a padded value; this is the rest of it.
+    #
+    # The DEFAULT is deliberately exempt, and the first version of this check
+    # was wrong to refuse it. target_class_name defaults to "helipad", the stock
+    # COCO weights know 80 classes and none of them is a helipad, and that is
+    # not a misconfiguration - it is the documented state of this backend, which
+    # the README presents as useful (general detection immediately) and which
+    # tests/e2e_backend_switch.py asserts by name in
+    # yolo_default_target_class_is_honestly_not_found_in_a_stock_model. Refusing
+    # it would have made DETECTOR_BACKEND=yolo unable to start at all; the
+    # existing suite caught that before it shipped.
+    if "YOLO_TARGET_CLASS_NAME" in os.environ:
+        assert_target_in_vocabulary(_YOLO_MODEL, _YOLO_SETTINGS)
+
+#: The name every classical-backend detection is reported under. The classical
+#: pipeline recognises exactly one kind of object, so this is a constant rather
+#: than a setting; it matches YoloDetectorSettings.target_class_name's default
+#: so both backends name the same thing the same way.
+CLASSICAL_CLASS_NAME = "helipad"
 
 _ACCEPTED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/jpg"}
 #: A client that does not know or will not declare a type sends this, or
@@ -148,7 +178,14 @@ class BoxResponse(BaseModel):
 
 
 class DetectionItem(BaseModel):
-    """One YOLO-backend detection: whatever class name the model reports."""
+    """One detection, from either backend.
+
+    Named for the YOLO backend when only that one produced these; the classical
+    backend now fills the same shape, reporting every red-and-white marker it
+    found under CLASSICAL_CLASS_NAME. class_name is whatever the answering
+    backend calls the thing - a model's own vocabulary for YOLO, the single
+    constant for classical.
+    """
 
     class_name: str
     confidence: float
@@ -157,7 +194,7 @@ class DetectionItem(BaseModel):
 
 class DetectResponse(BaseModel):
     """found, box, confidence are the original, closed three-field contract;
-    detections is this task's one additive field.
+    detections and target_class_name are this task's two additive fields.
 
     Detection.as_dict() (classical backend) also carries box_is_red_core,
     built in STEP-1 for a caller that needs to know whether a box is exact or
@@ -165,20 +202,35 @@ class DetectResponse(BaseModel):
     approved STEP-2 contract was this closed three-field shape, and adding a
     field is a surface change that was never authorized for that backend.
 
-    detections is different: it is authorized, additive schema for the YOLO
-    backend specifically, populated with every object the model found (not
-    only the configured target class) so a stock pretrained model is useful
-    for general detection immediately. It stays unset (None) for the
-    classical backend, so that backend's wire shape - and every existing
-    consumer of it, including the stage-4 Godot detection bridge, which reads
-    only found/box/confidence and ignores fields it does not recognize - is
-    byte-for-byte unchanged from before this task.
+    detections carries every object the answering backend found. For the YOLO
+    backend that is every class the model reports, not only the configured
+    target, so a stock pretrained model is useful for general detection
+    immediately. For the classical backend it is every red-and-white marker
+    that cleared the confidence threshold, strongest first - which is what
+    lets a caller track and number several helipads in one frame instead of
+    only ever seeing the best one.
+
+    target_class_name says which class THIS service treats as its landing
+    target. It exists because the answer is configurable - YOLO_TARGET_CLASS_NAME
+    moves it - and only the service knows what it was set to. A client that
+    assumed the answer instead got it wrong in both directions: it offered a bus
+    as a landing pad when the target was something else, and then, once that was
+    filtered out, showed nothing at all against a service correctly reporting a
+    find. Always present, for both backends.
+
+    found/box/confidence continue to describe the single strongest candidate
+    exactly as they always have, for both backends. That is deliberate: every
+    existing consumer reads those three and ignores fields it does not
+    recognize, so adding this one changes nothing for them. It is present and
+    empty rather than absent on a miss, so a caller never has to tell "no
+    markers" apart from "this backend does not report them".
     """
 
     found: bool
     box: BoxResponse | None
     confidence: float
     detections: list[DetectionItem] | None = None
+    target_class_name: str
 
 
 async def _read_body_bounded(request: Request, limit: int) -> bytes:
@@ -343,13 +395,23 @@ _DETECT_REQUEST_BODY_SCHEMA = _upload_file_request_body_schema()
     "/detect",
     response_model=DetectResponse,
     # exclude_unset, not exclude_none: box is legitimately null on a miss and
-    # must stay a present key with that value, but detections must be an
-    # absent key (not a present null) for the classical backend. The
-    # difference is in how the field is constructed below: box is always
-    # explicitly passed (None or not), so exclude_unset never touches it;
-    # detections is only ever passed when the yolo backend actually produced
-    # one, so it falls back to its own default and reads as "unset" - and
-    # therefore omitted - for every classical-backend response.
+    # must stay a present key with that value, which exclude_none would strip.
+    #
+    # It no longer filters anything else. This setting was written when
+    # detections was a yolo-only key that had to be ABSENT - not null - for the
+    # classical backend, and the comment here said so. That stopped being true
+    # when the classical backend began reporting every marker it found: both
+    # backends now always put detections in the payload, target_class_name is
+    # always passed, and box, found and confidence always were, so no field of
+    # this response is ever "unset". Removing the setting would very likely be a
+    # no-op, but "very likely" is not the standard for a wire contract and this
+    # is not the commit to find out in.
+    #
+    # Saying it plainly because the old comment was worse than wrong, it was
+    # directional: it told a maintainer that omitting detections for the
+    # classical backend was the intended contract. Acting on that reopens the
+    # defect where the client's fallback publishes the headline box unfiltered
+    # and offers a bus as somewhere to land.
     response_model_exclude_unset=True,
     openapi_extra={"requestBody": _DETECT_REQUEST_BODY_SCHEMA},
 )
@@ -403,18 +465,27 @@ async def detect(request: Request) -> DetectResponse:
     # unchanged and identical regardless of which backend is selected.
     try:
         if _YOLO_SETTINGS is not None:
-            detection = detect_objects(data, _YOLO_SETTINGS)
+            payload = detect_objects(data, _YOLO_SETTINGS).as_dict()
         else:
-            detection = detect_helipad(data, SETTINGS)
+            group = detect_helipad_group(data, SETTINGS)
+            payload = group.best.as_dict()
+            # The classical detector has no class vocabulary - it looks for one
+            # thing - so every item it reports carries the same name the YOLO
+            # backend targets by default, and a consumer reads one shape either
+            # way rather than branching on which backend answered.
+            payload["detections"] = [
+                {
+                    "class_name": CLASSICAL_CLASS_NAME,
+                    "confidence": round(item.confidence, 4),
+                    "box": item.box.as_dict(),
+                }
+                for item in group.found
+                if item.box is not None
+            ]
     except ImageDecodeError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
-    payload = detection.as_dict()
     box = BoxResponse(**payload["box"]) if payload["box"] is not None else None
-    # "detections" is only ever a key in the yolo backend's as_dict() output;
-    # the classical Detection.as_dict() has no such key, so this stays None -
-    # and therefore absent from the response - for that backend exactly as it
-    # was before this task.
     detections = (
         [
             DetectionItem(
@@ -427,11 +498,21 @@ async def detect(request: Request) -> DetectResponse:
         if "detections" in payload
         else None
     )
-    # detections is passed only when the yolo backend actually produced one -
-    # never as an explicit None - so response_model_exclude_unset above sees
-    # it as never set, and omits the key entirely, for the classical backend.
+    # Both backends always produce the key now - yolo through YoloDetection's
+    # as_dict, classical through the block above - so this None branch is
+    # unreachable in practice and the conditional below always fires. It is kept
+    # as a total function over the payload shape rather than an assertion that
+    # every future backend will remember, and it is NOT evidence that a missing
+    # detections key is a supported response: a consumer that sees one has
+    # nothing to filter and falls back to the unfiltered headline box.
     response_fields: dict[str, object] = {
         "found": payload["found"], "box": box, "confidence": payload["confidence"],
+        # Unconditional, unlike detections: a caller filtering on this must never
+        # have to guess what a missing field meant.
+        "target_class_name": (
+            _YOLO_SETTINGS.target_class_name if _YOLO_SETTINGS is not None
+            else CLASSICAL_CLASS_NAME
+        ),
     }
     if detections is not None:
         response_fields["detections"] = detections

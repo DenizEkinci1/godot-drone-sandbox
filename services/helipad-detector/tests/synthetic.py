@@ -50,6 +50,57 @@ class Ground:
         return (self.x, self.y, self.width, self.height)
 
 
+def _draw_marker(
+    image: np.ndarray,
+    centre: tuple[int, int],
+    radius: int,
+    *,
+    red_bgr: tuple[int, int, int] = RED_BGR,
+    white_bgr: tuple[int, int, int] = WHITE_BGR,
+    red_fraction: float = RED_RING_FRACTION,
+    rotation_degrees: float = 0.0,
+) -> None:
+    """Draw one marker onto an existing canvas.
+
+    Split out of render_helipad so several markers can share one image without
+    a second copy of the drawing, which is what the multi-target fixtures need:
+    splicing two separately rendered frames together cuts whichever disc
+    straddles the seam, and a clipped disc scores differently from a whole one.
+    """
+    cv2.circle(image, centre, radius, white_bgr, -1, lineType=cv2.LINE_AA)
+    cv2.circle(image, centre, int(radius * red_fraction), red_bgr, -1, lineType=cv2.LINE_AA)
+    cv2.circle(
+        image, centre, int(radius * red_fraction * (INNER_WHITE_FRACTION / RED_RING_FRACTION)),
+        white_bgr, -1, lineType=cv2.LINE_AA,
+    )
+    _draw_h(image, centre, int(radius * red_fraction / RED_RING_FRACTION), red_bgr, rotation_degrees)
+
+
+def render_helipads(
+    markers: list[tuple[tuple[int, int], int]],
+    size: tuple[int, int] = (900, 900),
+    background_bgr: tuple[int, int, int] = GRASS_BGR,
+) -> tuple[np.ndarray, list[Ground]]:
+    """Draw several whole markers on one canvas and return each one's true box.
+
+    Every marker is drawn in full, so each is scored as the complete shape it
+    is - which is the point: the detector must report all of them, and a
+    fixture that clipped one would be testing clipping instead.
+    """
+    height, width = size
+    image = np.full((height, width, 3), background_bgr, dtype=np.uint8)
+    grounds: list[Ground] = []
+    for centre, radius in markers:
+        _draw_marker(image, centre, radius)
+        cx, cy = centre
+        left = max(0, cx - radius)
+        top = max(0, cy - radius)
+        right = min(width, cx + radius)
+        bottom = min(height, cy + radius)
+        grounds.append(Ground(left, top, right - left, bottom - top))
+    return image, grounds
+
+
 def render_helipad(
     size: tuple[int, int] = (480, 480),
     centre: tuple[int, int] | None = None,
@@ -71,13 +122,11 @@ def render_helipad(
     image = np.full((height, width, 3), background_bgr, dtype=np.uint8)
     cx, cy = centre if centre is not None else (width // 2, height // 2)
 
-    cv2.circle(image, (cx, cy), radius, white_bgr, -1, lineType=cv2.LINE_AA)
-    cv2.circle(image, (cx, cy), int(radius * red_fraction), red_bgr, -1, lineType=cv2.LINE_AA)
-    cv2.circle(
-        image, (cx, cy), int(radius * red_fraction * (INNER_WHITE_FRACTION / RED_RING_FRACTION)),
-        white_bgr, -1, lineType=cv2.LINE_AA,
+    _draw_marker(
+        image, (cx, cy), radius,
+        red_bgr=red_bgr, white_bgr=white_bgr,
+        red_fraction=red_fraction, rotation_degrees=rotation_degrees,
     )
-    _draw_h(image, (cx, cy), int(radius * red_fraction / RED_RING_FRACTION), red_bgr, rotation_degrees)
 
     if noise_sigma > 0.0:
         rng = np.random.default_rng(seed)

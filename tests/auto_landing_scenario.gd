@@ -23,7 +23,60 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd
 
-const EVIDENCE_PATH := "res://test-output/AUTO-LANDING-E2E1.json"
+const DEFAULT_EVIDENCE_NAME := "AUTO-LANDING-E2E1.json"
+const DEFAULT_SCENARIO_ID := "E2E1"
+const DEFAULT_RESULT_LABEL := "AUTO_LANDING_SCENARIO"
+const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Every gate this contract borrows from another one carries this pair, under one
+## rule: a gate run under a borrowing contract writes under that contract's
+## namespace. The default is left exactly as it was so the owning contract's own
+## flagless reproduction command is untouched. Review pass 12 found this gate
+## among four that still wrote their owners' sealed artifacts while only two had
+## been given the flag - a site-level fix mistaken for a class-level one.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record. A run told to write somewhere else is
+## not the owning contract's scenario and must not claim to be it.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return DEFAULT_SCENARIO_ID
+
+
+## The invocation that produced this artifact, flags and all. Recording the bare
+## command would have a redirected run claim to be the flagless one, whose
+## artifact is somebody else's proof.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "res://test-output/%s" % _requested_evidence_name()
+
+
+## The result line's prefix: unchanged for the flagless run, so the owning
+## contract's logs read as they always did.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return DEFAULT_RESULT_LABEL
+	return _requested_scenario_id()
+
 const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 const HudScript := preload("res://scripts/auto_landing_hud.gd")
 
@@ -46,10 +99,10 @@ func _check(name: String, passed: bool, detail: String) -> void:
 
 
 func _run() -> void:
-	_evidence["scenario_id"] = "E2E1"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-AUTO-LANDING-LIVE"
-	_evidence["command"] = "bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd"
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "ui", "persistence"]
@@ -125,7 +178,8 @@ func _finish() -> void:
 		_failures.append("evidence artifact could not be written and read back")
 		_evidence["exit_code"] = 1
 		_evidence["result"] = "FAIL"
-	print("AUTO_LANDING_SCENARIO_RESULT=%s checks=%d failures=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	for failure in _failures:
@@ -201,7 +255,7 @@ func _nothing_moves_before_approval(
 	for action in ["move_forward", "move_back", "move_left", "move_right", "move_up", "boost"]:
 		Input.action_press(action)
 	for _tick in range(45):
-		autopilot.report_detection(_live_box(rig, helipad))
+		autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 		await physics_frame
 	await process_frame
 	var moved := before.distance_to(drone.global_position)
@@ -221,7 +275,7 @@ func _nothing_moves_before_approval(
 		"held keys moved the drone %.2f m while the offer was up" % moved)
 
 	await _place(drone, rig, Vector3(0.0, 25.0, 40.0), -32.0)
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 	var label := hud.get_node_or_null("Status") as Label
 	var screen := Rect2(Vector2.ZERO, root.get_visible_rect().size)
@@ -230,7 +284,7 @@ func _nothing_moves_before_approval(
 		and screen.encloses(Rect2(label.global_position, label.size))
 	)
 	_check("the_offer_is_actually_drawn_on_screen",
-		on_screen and label.text == HudScript.PROMPT_TEXT,
+		on_screen and label.text == HudScript.PROMPT_PREFIX + "    [1]",
 		"label at %s size %s inside %s, text \"%s\"" % [
 			str(label.global_position) if label != null else "none",
 			str(label.size) if label != null else "none",
@@ -244,11 +298,11 @@ func _a_whole_landing(
 	autopilot: Node, hud: Node, drone: CharacterBody3D, rig: Node3D, helipad: Node3D
 ) -> void:
 	await _place(drone, rig, Vector3(0.0, 25.0, 40.0), -32.0)
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
 
 	var label := hud.get_node_or_null("Status") as Label
-	var approved: bool = autopilot.approve()
+	var approved: bool = autopilot.select(1)
 	await physics_frame
 	await process_frame
 	_check("approval_starts_the_approach",
@@ -269,9 +323,9 @@ func _a_whole_landing(
 			since = 0.0
 			var box := _live_box(rig, helipad)
 			if box.size == Vector2i.ZERO:
-				autopilot.report_detection_lost()
+				autopilot.report_detections([])
 			else:
-				autopilot.report_detection(box)
+				autopilot.report_detections([_detection(box, 0.9)])
 		await physics_frame
 		elapsed += step
 		if autopilot.get_state() == AutopilotScript.State.DESCENDING and not seen_descending:
@@ -314,9 +368,9 @@ func _the_player_takes_it_back(
 ) -> void:
 	autopilot.reset()
 	await _place(drone, rig, Vector3(0.0, 25.0, 40.0), -32.0)
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	autopilot.approve()
+	autopilot.select(1)
 
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
 	var elapsed := 0.0
@@ -327,7 +381,7 @@ func _the_player_takes_it_back(
 			since = 0.0
 			var box := _live_box(rig, helipad)
 			if box.size != Vector2i.ZERO:
-				autopilot.report_detection(box)
+				autopilot.report_detections([_detection(box, 0.9)])
 		await physics_frame
 		elapsed += step
 
@@ -378,9 +432,9 @@ func _a_lost_detection_is_announced(
 ) -> void:
 	autopilot.reset()
 	await _place(drone, rig, Vector3(0.0, 25.0, 60.0), -32.0)
-	autopilot.report_detection(_live_box(rig, helipad))
+	autopilot.report_detections([_detection(_live_box(rig, helipad), 0.9)])
 	await process_frame
-	autopilot.approve()
+	autopilot.select(1)
 
 	# Feed nothing at all: the watchdog must end this. Recorded state by state,
 	# so the evidence shows the transition rather than only the final answer.
@@ -447,7 +501,7 @@ func _write_evidence() -> bool:
 	if DirAccess.make_dir_recursive_absolute(directory) != OK and not DirAccess.dir_exists_absolute(directory):
 		printerr("evidence directory could not be created: %s" % directory)
 		return false
-	var path := ProjectSettings.globalize_path(EVIDENCE_PATH)
+	var path := ProjectSettings.globalize_path(_evidence_path())
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		printerr("evidence file could not be opened: error %d" % FileAccess.get_open_error())
@@ -460,8 +514,27 @@ func _write_evidence() -> bool:
 		return false
 	var round_trip = JSON.parse_string(written.get_as_text())
 	written.close()
-	if typeof(round_trip) != TYPE_DICTIONARY or round_trip.get("scenario_id") != "E2E1":
+	if (
+		typeof(round_trip) != TYPE_DICTIONARY
+		or round_trip.get("scenario_id") != _requested_scenario_id()
+	):
 		printerr("evidence file did not round-trip")
 		return false
-	print("  evidence: %s (round-trip verified)" % EVIDENCE_PATH)
+	print("  evidence: %s (round-trip verified)" % _evidence_path())
 	return true
+
+
+## Builds one entry of the set HelipadDetectionClient publishes.
+##
+## The client's own inner class rather than a stand-in, so this scenario drives
+## the autopilot through the same object the shipped client hands it.
+func _detection(
+	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
+) -> Object:
+	# track_id defaults to the number, which gives each number one stable
+	# identity for the whole of a case - what these tests mean when they report
+	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
+	# different pad, passes a different track_id explicitly.
+	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
+		box, confidence, number, number if track_id < 0 else track_id
+	)

@@ -98,15 +98,14 @@ func _resolve_client() -> void:
 	var candidate := get_node_or_null(detection_client_path)
 	# Shape-checked like every other cross-node reference in this project: the
 	# global class registry is not built for a plain --script run.
-	if candidate == null or not candidate.has_signal("detection_hit"):
+	if candidate == null or not candidate.has_signal("detections_updated"):
 		push_warning(
 			"DetectionHistory cannot use detection_client_path \"%s\" " % detection_client_path
 			+ "(missing, or not a detection client); nothing will be recorded."
 		)
 		return
 	_client = candidate
-	_client.connect("detection_hit", _on_detection_hit)
-	_client.connect("detection_clear", _on_detection_clear)
+	_client.connect("detections_updated", _on_detections_updated)
 	_client.connect("detection_unreachable", _on_detection_unreachable)
 
 
@@ -137,7 +136,21 @@ func clear() -> void:
 	history_changed.emit()
 
 
-func _on_detection_hit(_box: Rect2i, confidence: float) -> void:
+## An episode is "at least one pad in frame", not "this particular pad".
+##
+## Deliberately aggregate. The panel is a log of when the drone was looking at
+## something, and splitting it per number would make the numbers - which are a
+## momentary handle for the selection keys, reused as pads come and go - into
+## historical identities they were never meant to be. The strongest confidence
+## in the frame is the one recorded, which is the same "best look the drone got"
+## rule the single-target version used.
+func _on_detections_updated(detections: Array) -> void:
+	if detections.is_empty():
+		_close_episode()
+		return
+	var confidence: float = 0.0
+	for detection in detections:
+		confidence = maxf(confidence, float(detection.confidence))
 	if _open_entry != null:
 		# Still the same sighting: extend it rather than recording it twice.
 		_open_entry.last_seen_seconds = _elapsed_seconds
@@ -149,10 +162,6 @@ func _on_detection_hit(_box: Rect2i, confidence: float) -> void:
 	_entries.append(_open_entry)
 	_trim()
 	history_changed.emit()
-
-
-func _on_detection_clear() -> void:
-	_close_episode()
 
 
 func _on_detection_unreachable(_reason: String) -> void:

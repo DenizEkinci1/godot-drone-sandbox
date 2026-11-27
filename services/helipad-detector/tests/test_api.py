@@ -37,25 +37,89 @@ def test_a_real_marker_matches_the_detector_called_directly(client):
     assert body["confidence"] == expected["confidence"]
 
 
-def test_the_response_is_the_closed_three_field_contract(client):
-    """box_is_red_core stays internal to the detector; detections stays out
-    of the classical backend's response entirely, which this test's own
-    default DETECTOR_BACKEND (unset -> classical) exercises.
+def test_the_classical_response_carries_exactly_its_authorized_fields(client):
+    """found/box/confidence plus detections, and nothing else.
 
-    Detection.as_dict() carries a fourth field (box_is_red_core); the
-    approved STEP-2 contract is {found, box, confidence} only for this
-    backend, and surfacing a new field is a shape change nobody has
-    authorized for it. The YOLO backend's own additive "detections" field
-    (see the yolo-dispatch tests further down this file) is a separate,
-    authorized exception that only ever applies when that other backend is
-    selected - it must never leak into a classical response. If this breaks,
-    the contract changed and needs its own sign-off, not a silent
-    pass-through of as_dict().
+    This test previously asserted a closed {found, box, confidence} contract
+    and said that changing it needed its own sign-off rather than a silent
+    pass-through of as_dict(). That sign-off exists: the multi-target contract
+    lists POST /detect as a changed surface and DetectResponse.detections as a
+    changed contract, because a caller tracking several helipads in one frame
+    cannot work from a single best answer. So detections is now expected here.
+
+    box_is_red_core is still expected to be ABSENT. Detection.as_dict() carries
+    it, nothing has authorized surfacing it, and the reason this test exists is
+    to keep as_dict() from leaking fields into the wire shape by accident - a
+    job it still has for that field.
     """
     payload = synthetic.encode_png(synthetic.render_helipad()[0])
     response = _post(client, payload)
     assert response.status_code == 200
-    assert set(response.json()) == {"found", "box", "confidence"}
+    body = response.json()
+    assert set(body) == {"found", "box", "confidence", "detections", "target_class_name"}
+    assert "box_is_red_core" not in body
+    # The service says which class it treats as the landing target, so a client
+    # filtering on it never has to guess what this deployment was aimed at.
+    assert body["target_class_name"] == "helipad"
+
+
+def test_the_classical_backend_reports_every_marker_in_the_frame(client):
+    """Four whole markers in one frame come back as four detections.
+
+    The single best answer is still reported in found/box/confidence, so the
+    two halves of the response describe the same image without contradicting
+    each other: the best answer must be one of the detections.
+    """
+    image, grounds = synthetic.render_helipads(
+        [((200, 200), 90), ((650, 250), 60), ((300, 680), 110), ((700, 700), 75)]
+    )
+    response = _post(client, synthetic.encode_png(image))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["found"] is True
+    assert len(body["detections"]) == len(grounds), (
+        f"expected one detection per marker, got {body['detections']}"
+    )
+    assert all(item["class_name"] == "helipad" for item in body["detections"])
+    # The headline answer is one of them, so the two halves of the response
+    # describe the same image. Ranking is NOT asserted on this fixture: all four
+    # markers score exactly 1.0, and against equal keys a stable sort is
+    # identical in both directions, so the assertion that used to be here passed
+    # with the ordering reversed. It is asserted below instead, on radii
+    # measured to score differently.
+    assert body["box"] in [item["box"] for item in body["detections"]]
+
+
+def test_the_live_response_ranks_detections_strongest_first(client):
+    """Radii measured to separate: 110 -> 1.000000, 28 -> 0.979140, 18 -> 0.829120.
+
+    The separation itself is asserted, so this cannot quietly become vacuous
+    again if the scoring ever flattens these three.
+    """
+    image, _grounds = synthetic.render_helipads(
+        [((200, 200), 110), ((650, 220), 28), ((300, 680), 18)]
+    )
+    response = _post(client, synthetic.encode_png(image))
+    assert response.status_code == 200
+    confidences = [item["confidence"] for item in response.json()["detections"]]
+    assert len(set(confidences)) == len(confidences), (
+        f"the fixture no longer separates its markers by confidence: {confidences}"
+    )
+    assert confidences == sorted(confidences, reverse=True), confidences
+
+
+def test_a_frame_with_no_marker_reports_an_empty_detection_list(client):
+    """Present and empty, not absent.
+
+    A caller should never have to tell "this backend does not report several
+    markers" apart from "there are none in this frame".
+    """
+    payload = synthetic.encode_png(synthetic.render_red_disc_without_white())
+    response = _post(client, payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["found"] is False
+    assert body["detections"] == []
 
 
 def test_a_negative_image_reports_not_found_with_a_null_box(client):
@@ -536,3 +600,144 @@ def test_yolo_settings_environment_overrides_reach_the_running_app(monkeypatch):
         monkeypatch.delenv("YOLO_TARGET_CLASS_NAME", raising=False)
         monkeypatch.delenv("YOLO_CONFIDENCE_THRESHOLD", raising=False)
         importlib.reload(main_module)
+
+
+def test_every_response_declares_the_landing_target(client):
+    """Present on a hit and on a miss, and on a rejected image's sibling.
+
+    A client filtering on this field cannot treat its absence as anything but
+    malformed, so "sometimes present" would be the same bug in a new place.
+    """
+    hit = _post(client, synthetic.encode_png(synthetic.render_helipad()[0]))
+    miss = _post(client, synthetic.encode_png(synthetic.render_red_disc_without_white()))
+    assert hit.json()["target_class_name"] == "helipad"
+    assert miss.json()["target_class_name"] == "helipad"
+
+
+def test_a_padded_target_class_is_normalised_not_carried_through():
+    """A padded setting must not become a target that can never be found.
+
+    YOLO_TARGET_CLASS_NAME="bus " - one trailing space from a .env, a compose
+    file or a shell export - used to pass the dataclass's own emptiness check,
+    be stored unstripped, be declared on the wire verbatim, and then match no
+    class in the model's vocabulary, so the service answered found=false for
+    every frame forever while looking correctly configured. Review pass 11
+    found it; review pass 12 then found that nothing executed the fix, so
+    reverting it left every gate green. This is that gate.
+    """
+    from app.yolo_detector import YoloDetectorSettings
+
+    for raw in ("bus ", " bus", "  bus  ", "\tbus\n"):
+        settings = YoloDetectorSettings(target_class_name=raw)
+        assert settings.target_class_name == "bus", repr(raw)
+    # The field beside it, for the same reason: load_model uses model_path as
+    # both the cache key and the path handed to YOLO().
+    assert YoloDetectorSettings(model_path=" yolov8n.pt ").model_path == "yolov8n.pt"
+    # And the whitespace-only case stays refused rather than normalised to empty.
+    with pytest.raises(ValueError, match="target_class_name must not be empty"):
+        YoloDetectorSettings(target_class_name="   ")
+
+
+def test_a_padded_target_class_is_declared_stripped_on_the_wire(monkeypatch):
+    """The normalisation has to reach the response, not just the dataclass.
+
+    The client filters detections on the declared value, so a padded
+    declaration on the wire is the failure mode even when the service's own
+    matching happens to work.
+    """
+    from app import main as main_module
+    from app.yolo_detector import YoloDetectorSettings
+
+    monkeypatch.setattr(
+        main_module, "_YOLO_SETTINGS", YoloDetectorSettings(target_class_name="  bus  ")
+    )
+    monkeypatch.setattr(
+        main_module, "detect_objects",
+        lambda _data, _settings: type("R", (), {"as_dict": lambda self: {
+            "found": True,
+            "box": {"x": 1, "y": 2, "width": 3, "height": 4},
+            "confidence": 0.9,
+            "detections": [{"class_name": "bus", "confidence": 0.9,
+                            "box": {"x": 1, "y": 2, "width": 3, "height": 4}}],
+        }})(),
+    )
+    from fastapi.testclient import TestClient
+
+    with TestClient(main_module.app) as configured:
+        response = _post(configured, synthetic.encode_png(synthetic.render_helipad()[0]))
+    body = response.json()
+    assert body["target_class_name"] == "bus"
+    # And the thing the client would filter on actually matches what it is given.
+    assert body["detections"][0]["class_name"] == body["target_class_name"]
+
+
+def test_a_target_the_model_cannot_report_is_refused_at_startup():
+    """"Either it works or it is refused" has to hold for a typo too.
+
+    A target absent from the loaded model's vocabulary - "buss", "Bus", a label
+    from another model's set - passed every validation, was declared on the
+    wire, and matched nothing forever. Review pass 12 measured that the promise
+    held only for padding, so the general case is now decided at the same eager
+    model load where a bad model_path already fails the service closed.
+    """
+    from app.yolo_detector import (
+        ModelLoadError,
+        YoloDetectorSettings,
+        assert_target_in_vocabulary,
+    )
+
+    class Model:
+        names = {0: "person", 1: "bicycle", 2: "bus"}
+
+    assert_target_in_vocabulary(Model(), YoloDetectorSettings(target_class_name="bus"))
+    for wrong in ("buss", "Bus", "fire_hydrant"):
+        with pytest.raises(ModelLoadError, match="could never be found"):
+            assert_target_in_vocabulary(
+                Model(), YoloDetectorSettings(target_class_name=wrong)
+            )
+    # A list-shaped vocabulary is the other ultralytics shape.
+    class ListModel:
+        names = ["person", "bicycle", "bus"]
+
+    assert_target_in_vocabulary(ListModel(), YoloDetectorSettings(target_class_name="bus"))
+    with pytest.raises(ModelLoadError):
+        assert_target_in_vocabulary(
+            ListModel(), YoloDetectorSettings(target_class_name="buss")
+        )
+    # A model that does not expose names is left alone rather than refused: the
+    # check is for an operator's typo against a known vocabulary, not a filter
+    # on model shapes this service has not seen.
+    class Opaque:
+        pass
+
+    assert_target_in_vocabulary(Opaque(), YoloDetectorSettings(target_class_name="buss"))
+
+
+def test_the_declared_target_follows_the_configured_one(monkeypatch):
+    """The whole point of the field: it is not a constant, it is configuration.
+
+    Driven through the module's own settings object rather than by starting a
+    YOLO backend, which needs a model file; what is asserted is that the
+    response reports the CONFIGURED target rather than a hardcoded default.
+    """
+    from app import main as main_module
+    from app.yolo_detector import YoloDetectorSettings
+
+    monkeypatch.setattr(
+        main_module, "_YOLO_SETTINGS", YoloDetectorSettings(target_class_name="bus")
+    )
+    monkeypatch.setattr(
+        main_module, "detect_objects",
+        lambda _data, _settings: type("R", (), {"as_dict": lambda self: {
+            "found": True,
+            "box": {"x": 1, "y": 2, "width": 3, "height": 4},
+            "confidence": 0.9,
+            "detections": [{"class_name": "bus", "confidence": 0.9,
+                            "box": {"x": 1, "y": 2, "width": 3, "height": 4}}],
+        }})(),
+    )
+    from fastapi.testclient import TestClient
+
+    with TestClient(main_module.app) as configured:
+        response = _post(configured, synthetic.encode_png(synthetic.render_helipad()[0]))
+    assert response.json()["target_class_name"] == "bus"

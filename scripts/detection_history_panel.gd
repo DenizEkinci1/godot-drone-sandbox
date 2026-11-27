@@ -20,13 +20,14 @@ extends Control
 @export var detection_history_path: NodePath
 
 ## Distance from the top-right corner, in pixels. The default clears the FPV
-## panel above it, which is 320x180 plus a 2px border at a (20, 16) margin.
-@export var panel_margin: Vector2i = Vector2i(20, 212):
+## panel above it, which is 480x270 plus a 2px border at a (20, 16) margin -
+## so it ends at y = 16 + 274 = 290 and this panel starts below that.
+@export var panel_margin: Vector2i = Vector2i(20, 298):
 	set(value):
 		panel_margin = value
 		_apply_layout()
 
-@export var panel_size: Vector2i = Vector2i(324, 190):
+@export var panel_size: Vector2i = Vector2i(484, 190):
 	set(value):
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
 		_apply_layout()

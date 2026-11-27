@@ -7,7 +7,8 @@ extends Control
 ## Rendering and input only. It decides nothing about the landing itself - it
 ## asks the autopilot what may be offered and what is happening, and forwards
 ## two key presses. That keeps one authority over the landing, so the prompt can
-## never offer something approve() would refuse.
+## never offer something select() would refuse: both are built from the same
+## get_selectable_numbers().
 ##
 ## The prompt appears only while a pad is actually in shot, because that is the
 ## same condition the autopilot approves on. An offer that outlived the
@@ -40,7 +41,16 @@ const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 @export var alert_color: Color = Color(1.0, 0.541176, 0.396078, 1.0)
 @export_range(8, 40, 1) var font_size: int = 18
 
-const PROMPT_TEXT := "Helipad tespit edildi — Otomatik iniş yapılsın mı?    [Enter] Onayla"
+## Highest pad number a key exists for, matching the client's own cap and the
+## nine select_target_N actions the project declares.
+const MAX_SELECTABLE := 9
+
+## Built per frame from the numbers actually on offer, so the line names the
+## keys that will work and no others. There is one approval path - press the
+## number beside the pad - including when only one pad is visible: a second,
+## number-free shortcut would be a way to start a landing without having said
+## which pad, which is the one thing selection exists to prevent.
+const PROMPT_PREFIX := "Helipad tespit edildi — inecek pisti seçin:"
 const CANCEL_HINT := "    [X] İptal"
 
 var _autopilot: Node = null
@@ -115,15 +125,20 @@ func _process(_delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _autopilot == null or not event.is_pressed() or event.is_echo():
 		return
-	# Enter while the settings menu is open belongs to the menu, not to a
-	# landing the player cannot currently see being offered.
+	# A digit typed while the settings menu is open belongs to the menu, not to a
+	# landing the player cannot currently see being offered. The menu carries a
+	# numeric field, so this is not hypothetical.
 	if _menu_is_open():
 		return
-	if event.is_action_pressed("approve_landing"):
-		if _autopilot.approve():
+	for number in range(1, MAX_SELECTABLE + 1):
+		if event.is_action_pressed("select_target_%d" % number):
+			# Handled whether or not the landing starts: the key belongs to this
+			# HUD either way, and a number for a pad that just left frame should
+			# do nothing rather than fall through to whatever else reads digits.
 			get_viewport().set_input_as_handled()
-			_refresh()
-		return
+			if _autopilot.select(number):
+				_refresh()
+			return
 	if event.is_action_pressed("cancel_landing"):
 		if _autopilot.cancel():
 			get_viewport().set_input_as_handled()
@@ -147,7 +162,13 @@ func current_line() -> String:
 	var state: int = _autopilot.get_state()
 	match state:
 		AutopilotScript.State.IDLE:
-			return PROMPT_TEXT if _autopilot.can_approve() else ""
+			var numbers: Array = _autopilot.get_selectable_numbers()
+			if numbers.is_empty():
+				return ""
+			var keys: Array = []
+			for number in numbers:
+				keys.append("[%d]" % number)
+			return "%s    %s" % [PROMPT_PREFIX, " ".join(keys)]
 		AutopilotScript.State.APPROACHING, AutopilotScript.State.DESCENDING:
 			return AutopilotScript.state_text(state) + CANCEL_HINT
 		AutopilotScript.State.ABORTED:

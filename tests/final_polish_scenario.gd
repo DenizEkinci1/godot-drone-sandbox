@@ -33,7 +33,60 @@ extends SceneTree
 ## owns loss_tear_speed: at 0.0 both the position and the direction collapse to
 ## constants, and the effect becomes exactly measurable.
 
-const EVIDENCE_PATH := "res://test-output/FINAL-POLISH-E2E1.json"
+const DEFAULT_EVIDENCE_NAME := "FINAL-POLISH-E2E1.json"
+const DEFAULT_SCENARIO_ID := "E2E1"
+const DEFAULT_RESULT_LABEL := "FINAL_POLISH_SCENARIO"
+const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/final_polish_scenario.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Every gate this contract borrows from another one carries this pair, under one
+## rule: a gate run under a borrowing contract writes under that contract's
+## namespace. The default is left exactly as it was so the owning contract's own
+## flagless reproduction command is untouched. Review pass 12 found this gate
+## among four that still wrote their owners' sealed artifacts while only two had
+## been given the flag - a site-level fix mistaken for a class-level one.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record. A run told to write somewhere else is
+## not the owning contract's scenario and must not claim to be it.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return DEFAULT_SCENARIO_ID
+
+
+## The invocation that produced this artifact, flags and all. Recording the bare
+## command would have a redirected run claim to be the flagless one, whose
+## artifact is somebody else's proof.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "res://test-output/%s" % _requested_evidence_name()
+
+
+## The result line's prefix: unchanged for the flagless run, so the owning
+## contract's logs read as they always did.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return DEFAULT_RESULT_LABEL
+	return _requested_scenario_id()
+
 const SHADER_PATH := "res://shaders/fpv_scanline.gdshader"
 ## The commit this task branched from. The shader at this revision is the
 ## definition of "unchanged appearance".
@@ -59,7 +112,8 @@ func _run() -> void:
 	await _the_four_features_work_together_in_the_shipped_scene()
 
 	_write_evidence()
-	print("FINAL_POLISH_SCENARIO_RESULT=%s checks=%d failures=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	for failure in _failures:
@@ -377,10 +431,10 @@ func _write_evidence() -> void:
 	# Binding fields the contract's scenario record is checked against, so the
 	# proof artifact identifies which scenario produced it rather than being an
 	# anonymous blob that could have come from anywhere.
-	_evidence["scenario_id"] = "E2E1"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-FINAL-POLISH-LIVE"
-	_evidence["command"] = "bash tools/godot.sh --path . --script res://tests/final_polish_scenario.gd"
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
@@ -396,15 +450,15 @@ func _write_evidence() -> void:
 	_evidence["failures"] = _failures
 	_evidence["renderer"] = RenderingServer.get_video_adapter_name()
 	_evidence["engine_version"] = Engine.get_version_info()["string"]
-	var directory := EVIDENCE_PATH.get_base_dir()
+	var directory := _evidence_path().get_base_dir()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directory))
-	var file := FileAccess.open(EVIDENCE_PATH, FileAccess.WRITE)
+	var file := FileAccess.open(_evidence_path(), FileAccess.WRITE)
 	if file == null:
-		printerr("FAIL: cannot write evidence to %s" % EVIDENCE_PATH)
+		printerr("FAIL: cannot write evidence to %s" % _evidence_path())
 		return
 	file.store_string(JSON.stringify(_evidence, "  "))
 	file.close()
-	print("  evidence: %s" % EVIDENCE_PATH)
+	print("  evidence: %s" % _evidence_path())
 
 
 ## Everything above proves one shader claim in isolation. This drives the real
@@ -422,6 +476,17 @@ const TEST_SETTINGS_PATH := "user://__final_polish_scenario_settings.cfg"
 const INTENDED_OVERLAPS: Array[String] = [
 	# The detection box is drawn over the feed it was found in.
 	"FpvPanel/HelipadDetectionOverlay",
+	# The settings menu is a centred modal and the enlarged panels reach far
+	# enough left to meet it: 74x35 px against the FPV panel and 74x167 against
+	# the history panel, measured in a real 1280x720 window. The user was given
+	# the three real options - accept it, move the menu off-centre, or hide the
+	# panels while it is open - and chose to accept it: it is only on screen
+	# while they are reading it, and nothing behind it is interactive. Named
+	# here rather than excluded silently, so this check still catches a NEW
+	# region landing on an existing one.
+	"DetectionHistoryPanel/SettingsMenu",
+	"FpvPanel/SettingsMenu",
+	"HelipadDetectionOverlay/SettingsMenu",
 ]
 
 
@@ -510,9 +575,9 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 
 	# --- Feature 3: a blackout closes a sighting rather than merging two ---
 	history.call("clear")
-	client.detection_hit.emit(Rect2i(10, 10, 40, 40), 0.71)
+	client.detections_updated.emit([_detection(Rect2i(10, 10, 40, 40), 0.71)])
 	client.detection_unreachable.emit("link_down")
-	client.detection_hit.emit(Rect2i(10, 10, 40, 40), 0.42)
+	client.detections_updated.emit([_detection(Rect2i(10, 10, 40, 40), 0.42)])
 	await process_frame
 	var lines: Array = history_panel.call("get_visible_lines")
 	_check("a_blackout_splits_two_sightings_in_the_live_panel",
@@ -625,3 +690,20 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 	await process_frame
 	if FileAccess.file_exists(TEST_SETTINGS_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SETTINGS_PATH))
+
+
+## Builds one entry of the set HelipadDetectionClient publishes.
+##
+## The client's own inner class rather than a stand-in, so these tests exercise
+## the same object the shipped consumers read - a Dictionary would not, since
+## GDScript has no dot access for one and every consumer reads .box/.confidence.
+func _detection(
+	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
+) -> Object:
+	# track_id defaults to the number, which gives each number one stable
+	# identity for the whole of a case - what these tests mean when they report
+	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
+	# different pad, passes a different track_id explicitly.
+	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
+		box, confidence, number, number if track_id < 0 else track_id
+	)

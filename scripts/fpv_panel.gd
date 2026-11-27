@@ -12,7 +12,7 @@ extends Control
 ## effect can be retuned from the inspector without touching this file.
 
 ## Size of the feed area in pixels, excluding the border.
-@export var panel_size: Vector2i = Vector2i(320, 180):
+@export var panel_size: Vector2i = Vector2i(480, 270):
 	set(value):
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
 		_apply_layout()

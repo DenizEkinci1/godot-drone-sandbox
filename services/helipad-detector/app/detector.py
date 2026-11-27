@@ -450,11 +450,41 @@ def white_mask(hsv: np.ndarray, settings: DetectorSettings) -> np.ndarray:
     )
 
 
+@dataclass(frozen=True)
+class DetectionGroup:
+    """Every marker one image yielded, plus the single best answer about it.
+
+    Two answers rather than one, because they answer different questions. `best`
+    is the original, unchanged single-marker contract: the strongest candidate
+    whatever its confidence, so a near miss can still report why it was refused.
+    `found` is every candidate that actually cleared the threshold, strongest
+    first, which is what a caller tracking several markers at once needs.
+
+    Scoring is untouched: both come from the same single pass over the same
+    contours. The only thing that changed is that the pass stopped throwing
+    away every candidate but one.
+    """
+
+    best: Detection
+    found: list[Detection]
+
+
 def detect_helipad(image_bytes: bytes, settings: DetectorSettings | None = None) -> Detection:
     """Find the best red-and-white circular marker in the image.
 
     Raises ImageDecodeError when the bytes are not an image. Returns a
     Detection with found False when they are an image with no marker in it.
+    """
+    return detect_helipad_group(image_bytes, settings).best
+
+
+def detect_helipad_group(
+    image_bytes: bytes, settings: DetectorSettings | None = None
+) -> DetectionGroup:
+    """Score every red-and-white candidate in the image exactly once.
+
+    Raises ImageDecodeError when the bytes are not an image, identically to
+    detect_helipad, which is a thin wrapper over this.
     """
     settings = settings or DetectorSettings()
     image = decode_image(image_bytes, settings)
@@ -462,26 +492,42 @@ def detect_helipad(image_bytes: bytes, settings: DetectorSettings | None = None)
     reds = red_mask(hsv, settings)
     whites = white_mask(hsv, settings)
 
+    nothing = Detection(found=False, box=None, confidence=0.0, scores={})
     contours, _ = cv2.findContours(reds, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     # Labelled once for the image rather than once per contour: the labelling
     # covers the whole frame, so doing it inside the loop turned a large image
     # holding many red regions into seconds of work.
     if not len(contours):
-        return Detection(found=False, box=None, confidence=0.0, scores={})
+        return DetectionGroup(best=nothing, found=[])
     regions = _label_marker_regions(reds, whites)
-    best: Detection | None = None
+    candidates: list[Detection] = []
     for contour in contours:
         candidate = _score_contour(contour, regions, whites, settings)
         if candidate is None:
             continue
-        if best is None or candidate.confidence > best.confidence:
-            best = candidate
+        candidates.append(candidate)
 
-    if best is None:
-        return Detection(found=False, box=None, confidence=0.0, scores={})
-    if not best.found:
-        return Detection(found=False, box=None, confidence=best.confidence, scores=best.scores)
-    return best
+    if not candidates:
+        return DetectionGroup(best=nothing, found=[])
+    # max() keeps the first of equal-confidence candidates, which is what the
+    # strict > comparison this replaced did, so ties break the same way.
+    strongest = max(candidates, key=lambda item: item.confidence)
+    found = sorted(
+        (item for item in candidates if item.found),
+        key=lambda item: item.confidence,
+        reverse=True,
+    )
+    if strongest.found:
+        return DetectionGroup(best=strongest, found=found)
+    # A near miss keeps its confidence and component scores but reports no box,
+    # so a caller can see which property was weak without being handed a box
+    # for something the detector does not claim to have found.
+    return DetectionGroup(
+        best=Detection(
+            found=False, box=None, confidence=strongest.confidence, scores=strongest.scores
+        ),
+        found=found,
+    )
 
 
 def _label_marker_regions(reds: np.ndarray, whites: np.ndarray):

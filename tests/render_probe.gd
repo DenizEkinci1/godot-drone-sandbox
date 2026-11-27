@@ -1,11 +1,11 @@
 extends SceneTree
 ##
-## E2E2 - rendered frame proof.
+## E2E4 - rendered frame proof.
 ##
 ## Runs the real project in a window through the normal renderer, captures a
 ## chase frame and a top-down helipad frame, and verifies the helipad marking by
 ## sampling pixels at projected world coordinates rather than by eye. Writes
-## test-output/E2E2.json plus both PNG files.
+## test-output/E2E4.json plus both PNG files.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/render_probe.gd
 ##
@@ -14,8 +14,69 @@ extends SceneTree
 
 const DroneScript := preload("res://scripts/drone_controller.gd")
 const EVIDENCE_DIR := "res://test-output"
-const CHASE_IMAGE := "E2E4-chase.png"
-const HELIPAD_IMAGE := "E2E4-helipad.png"
+const DEFAULT_EVIDENCE_NAME := "E2E4.json"
+const DEFAULT_SCENARIO_ID := "E2E4"
+const DEFAULT_RESULT_LABEL := "RENDER"
+const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/render_probe.gd"
+
+## Where this run should write, read from the user arguments after `--`.
+##
+## Every gate a borrowing contract runs carries this pair, under one rule: a gate
+## run under a borrowing contract writes under that contract's namespace. The
+## default is left exactly as it was, so the owning contract's own flagless
+## reproduction command is untouched. Review pass 12 found this gate among four
+## that still wrote their owners' sealed artifacts while only two had been given
+## the flag - a site-level fix mistaken for a class-level one.
+func _requested_evidence_name() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--evidence-name" and index + 1 < args.size():
+			return args[index + 1]
+	return DEFAULT_EVIDENCE_NAME
+
+
+## The scenario id this run should record. A run told to write somewhere else is
+## not the owning contract's scenario and must not claim to be it.
+func _requested_scenario_id() -> String:
+	var args := OS.get_cmdline_user_args()
+	for index in args.size():
+		if args[index] == "--scenario-id" and index + 1 < args.size():
+			return args[index + 1]
+	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
+		return _requested_evidence_name().get_basename()
+	return DEFAULT_SCENARIO_ID
+
+
+## The invocation that produced this artifact, flags and all. Recording the bare
+## command would have a redirected run claim to be the flagless one, whose
+## artifact is somebody else's proof.
+func _actual_command() -> String:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		return SCENARIO_COMMAND
+	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
+
+
+func _evidence_path() -> String:
+	return "res://test-output/%s" % _requested_evidence_name()
+
+
+## The result line's prefix: unchanged for the flagless run, so the owning
+## contract's logs read as they always did.
+func _result_label() -> String:
+	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
+		return DEFAULT_RESULT_LABEL
+	return _requested_scenario_id()
+
+## Both PNGs follow the artifact name, so a redirected run leaves the sealed
+## E2E4-chase.png and E2E4-helipad.png alone too.
+func _chase_image() -> String:
+	return "%s-chase.png" % _requested_evidence_name().get_basename()
+
+
+func _helipad_image() -> String:
+	return "%s-helipad.png" % _requested_evidence_name().get_basename()
+
 
 ## Points on the helipad, with the colour each one must show. The radii follow
 ## the disc stack in scenes/helipad.tscn: H marking, red centre (< 4.8), white
@@ -45,7 +106,8 @@ func _run() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 	var drone := get_first_node_in_group("drone") as DroneScript
-	_check("world_loads", drone != null, "drone present in the rendered scene")
+	_check("world_loads", drone != null,
+		"drone in the rendered scene: %s" % ("present" if drone != null else "absent"))
 	if drone == null:
 		_finish()
 		return
@@ -58,7 +120,7 @@ func _run() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 	var chase := await _capture()
-	_save(chase, CHASE_IMAGE)
+	_save(chase, _chase_image())
 	_evidence["chase_size"] = [chase.get_width(), chase.get_height()]
 	_evidence["chase_tilt_degrees"] = rad_to_deg((drone.get_node("VisualPivot") as Node3D).rotation.x)
 	_check(
@@ -83,9 +145,21 @@ func _run() -> void:
 	top_camera.transform = Transform3D(Basis(Vector3(1, 0, 0), deg_to_rad(-90.0)), Vector3(0.0, 20.0, 0.0))
 	root.add_child(top_camera)
 	top_camera.current = true
+	# The HUD is hidden for this capture. These samples are the 3D marker's own
+	# pixels, read out of a full-screen grab by projecting world points into it,
+	# and the HUD draws over that screen: the enlarged detection history panel
+	# covers (776,298)-(1260,488), which is exactly where the red ring and the
+	# white rim project to. Reading the panel's background and calling it a
+	# marker fault would be measuring the wrong thing.
+	var hud := main.get_node_or_null("HUD") as CanvasLayer
+	var hud_was_visible := hud != null and hud.visible
+	if hud != null:
+		hud.visible = false
 	await _advance(2)
 	var helipad := await _capture()
-	_save(helipad, HELIPAD_IMAGE)
+	if hud != null:
+		hud.visible = hud_was_visible
+	_save(helipad, _helipad_image())
 	_evidence["helipad_size"] = [helipad.get_width(), helipad.get_height()]
 
 	var sampled := {}
@@ -163,10 +237,10 @@ func _classify(colour: Color) -> String:
 
 
 func _finish() -> void:
-	_evidence["scenario_id"] = "E2E4"
+	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "real-runtime"
 	_evidence["baseline_id"] = "BASELINE-RENDER"
-	_evidence["command"] = "bash tools/godot.sh --path . --script res://tests/render_probe.gd"
+	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
 	# entrypoint: the declared main scene, drawn by a real rendering device.
@@ -177,7 +251,7 @@ func _finish() -> void:
 	_evidence["failures"] = _failures
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
 	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
-	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join("E2E4.json")
+	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join(_requested_evidence_name())
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	var file := FileAccess.open(absolute, FileAccess.WRITE)
 	if file == null:
@@ -188,7 +262,8 @@ func _finish() -> void:
 		file.close()
 	for failure in _failures:
 		printerr("FAIL: %s" % failure)
-	print("RENDER_RESULT=%s checks=%d failures=%d" % [
+	print("%s_RESULT=%s checks=%d failures=%d" % [
+		_result_label(),
 		"PASS" if _failures.is_empty() else "FAIL", _checks, _failures.size(),
 	])
 	quit(1 if _failures.size() > 0 else 0)

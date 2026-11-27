@@ -63,13 +63,35 @@ class YoloDetectorSettings:
 
     def __post_init__(self) -> None:
         problems: list[str] = []
-        if not self.model_path.strip():
+        # Stripped for the same reason, and before the emptiness test for the
+        # same reason: load_model uses model_path as both the cache key and the
+        # path handed to YOLO(), so a padded value would miss the cache and be
+        # passed through to the loader with its padding intact.
+        object.__setattr__(self, "model_path", self.model_path.strip())
+        if not self.model_path:
             problems.append("model_path must not be empty")
         if not 0.0 <= self.confidence_threshold <= 1.0:
             problems.append(
                 f"confidence_threshold must be within 0..1, got {self.confidence_threshold}"
             )
-        if not self.target_class_name.strip():
+        # Normalised, not just validated. Stripping to decide "is it empty?" and
+        # then matching on the raw string means YOLO_TARGET_CLASS_NAME="bus " -
+        # one trailing space from a .env, a compose file or an export - passes
+        # this validation, is declared on the wire, and matches no class in the
+        # model's vocabulary, so the service answers found=false for every frame
+        # forever while looking correctly configured. object.__setattr__ because
+        # this dataclass is frozen.
+        #
+        # This closes the PADDED case and nothing else. It is deliberately not
+        # the general claim an earlier version of this comment made ("either it
+        # works or it is refused"): a typo like "buss", a case variant like
+        # "Bus", or a class from another model's label set all pass here and
+        # would still match nothing forever. That case cannot be decided from
+        # this dataclass, because it needs the loaded model's vocabulary; it is
+        # decided by assert_target_in_vocabulary below, at the same eager-load
+        # point where a bad model_path already fails the service closed.
+        object.__setattr__(self, "target_class_name", self.target_class_name.strip())
+        if not self.target_class_name:
             problems.append("target_class_name must not be empty")
         if self.max_upload_bytes <= 0:
             problems.append("max_upload_bytes must be positive")
@@ -99,7 +121,8 @@ class DetectedObject:
 class YoloDetection:
     """found/box/confidence match the classical Detection's shape exactly, so
     main.py can build the same response fields from either backend; detections
-    is the additive field only this backend populates."""
+    is the additive field this backend introduced - the classical backend now
+    fills the same shape, so a consumer reads one response either way."""
 
     found: bool
     box: BoundingBox | None
@@ -143,6 +166,43 @@ def load_model(settings: YoloDetectorSettings) -> object:
         ) from failure
     _model_cache[settings.model_path] = model
     return model
+
+
+def assert_target_in_vocabulary(model: object, settings: YoloDetectorSettings) -> None:
+    """Refuses a target class the loaded model cannot ever report.
+
+    detect_objects matches `item.class_name == settings.target_class_name`
+    against the model's own names, so a target absent from that vocabulary makes
+    the service answer found=false for every frame forever while looking
+    correctly configured - a typo, a case variant, or a label from a different
+    model's set. The information to catch it is already in hand at startup,
+    because main.py loads the model eagerly precisely so a misconfiguration
+    fails the process closed rather than surfacing on whichever request happens
+    to be first. This puts the target class under that same rule.
+
+    A model that does not expose `names` is left alone rather than refused: the
+    check exists to catch an operator's typo against a known vocabulary, not to
+    reject model shapes this service has not seen. That case is reported in the
+    raised message only when the vocabulary IS readable and the target is not in
+    it, so a silent skip cannot be mistaken for a pass.
+    """
+
+    names = getattr(model, "names", None)
+    if isinstance(names, dict):
+        vocabulary = {str(value) for value in names.values()}
+    elif isinstance(names, (list, tuple)):
+        vocabulary = {str(value) for value in names}
+    else:
+        return
+    if not vocabulary or settings.target_class_name in vocabulary:
+        return
+    listed = ", ".join(sorted(vocabulary)[:40])
+    suffix = ", ..." if len(vocabulary) > 40 else ""
+    raise ModelLoadError(
+        f"target_class_name {settings.target_class_name!r} is not a class this "
+        f"model reports, so it could never be found; the model knows "
+        f"{len(vocabulary)} classes: {listed}{suffix}"
+    )
 
 
 def detect_objects(image_bytes: bytes, settings: YoloDetectorSettings) -> YoloDetection:

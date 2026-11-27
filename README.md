@@ -39,7 +39,7 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot bash tools/godot.sh --pat
 | `Esc` | İmleci serbest bırakır; ekrana tıklayınca tekrar yakalanır |
 | `Tab` | Ayarlar menüsünü açar/kapatır; oyun durmaz |
 | `↑` / `↓` | Onboard (FPV) kamerayı yukarı/aşağı eğer; basılı tutunca sürer |
-| `Enter` | Helipad tespit edildiyse otomatik inişi onaylar |
+| `1` … `9` | Ekranda o numarayla işaretlenmiş piste otomatik inişi başlatır |
 | `X` | Süren otomatik inişi iptal eder, kontrolü geri alır |
 
 Tuşlar `project.godot` içinde InputMap eylemi olarak tanımlıdır ve
@@ -90,7 +90,7 @@ uygulanır ve kamera doğru yere geçer.
 
 | Parametre | Varsayılan | Etkisi |
 | --- | --- | --- |
-| `panel_size` | 320 × 180 | Kenarlık hariç feed alanı |
+| `panel_size` | 480 × 270 | Kenarlık hariç feed alanı (kenarlıkla 484 × 274) |
 | `panel_margin` | 20 × 16 | Sağ üst köşeden uzaklık |
 | `border_width` | 2.0 | Çerçeve kalınlığı |
 | `border_color` | açık gri | Çerçeve rengi |
@@ -130,8 +130,21 @@ render edilerek doğrulanır (57600 pikselin 0'ı farklı).
 
 ## Test dünyası
 
-Düz zemin, yedi bina bloğu, sekiz ağaç yer işareti ve merkezde kırmızı-beyaz
-eş merkezli halkalardan oluşan, ortasında beyaz `H` bulunan bir helipad. Drone, zemin
+Düz zemin, on beş bina bloğu, on altı ağaç yer işareti, binaları birbirine
+bağlayan basit bir yol ağı ve yol kenarına park etmiş altı araç. Merkezde
+kırmızı-beyaz eş merkezli halkalardan oluşan, ortasında beyaz `H` bulunan bir
+helipad; ayrıca üç bina çatısında **12 m**, **20 m** ve **34 m** yükseklikte
+birer helipad daha. Çatı pistleri yerdekiyle aynı sahnedir, ölçüsü
+değiştirilmemiştir — yalnızca onları taşıyacak kadar geniş çatılar eklenmiştir.
+
+Yollar bilerek yalnızca meshtir, çarpışma gövdesi yoktur: zemine 2 cm yükseklikte
+uzanırlar ve bir collider oraya konsaydı iniş tahmincisinin ve yer sondasının
+aşağı doğru attığı her ışının önüne bir yüzey koyardı. Araçların hiçbiri kırmızı
+değildir; tespit kırmızı-beyaz bir işaret arar ve beyaz bir şeridin yanına
+park etmiş kırmızı bir araç, hiç tartışmak zorunda kalmaması gereken bir yanlış
+pozitiftir.
+
+Drone, zemin
 düzleminden 1.6 m yukarıda — yani helipad yüzeyinin 1.4 m üstünde — başlar ve `R`
 ile buraya döner. HUD'daki irtifa da zemin düzlemine göre ölçülür. Helipad'in kendi
 çarpışma yüzeyi vardır: üzerine inebilirsiniz.
@@ -254,12 +267,47 @@ HUD'da görülebilecek üç durum:
 
 - **Tespit yok** — servis normal yanıt veriyor ama karede işaret yok: panel
   bugünkünden farksız, hiçbir kutu veya etiket eklenmez.
-- **Tespit var** — servis `found: true` döndürdüğünde, işaretin gerçek
-  konumuna karşılık gelen bir kutu ve yanında `PİST TESPİT EDİLDİ %XX` yazan
-  bir etiket belirir (XX, servisin döndürdüğü güvenin yüzdesi).
+- **Tespit var** — servis kaç işaret bulduysa her biri için bir kutu ve yanında
+  `N · %XX` yazan bir etiket belirir: `N`, o piste basılacak tuş; `XX`, servisin
+  döndürdüğü güvenin yüzdesi. Aynı anda en fazla dokuz pist numaralanır, çünkü
+  dokuz tuş vardır; onuncusu yine çizilir ve yalnızca güvenini gösterir —
+  seçilemez olduğunu saklamak yerine dürüstçe söyler.
 - **Sinyal yok** — servise bağlanılamadığında (kapalı, zaman aşımı, DNS/bağlantı
   hatası) oyun çökmez; panelde `Sinyal yok` yazan bir durum etiketi belirir ve
   servis tekrar erişilebilir olduğunda otomatik olarak kaybolur.
+
+Hangi sınıfın iniş hedefi olduğuna **servis** karar verir: yanıttaki
+`target_class_name` alanı klasik backend'de `helipad`, YOLO backend'de
+`YOLO_TARGET_CLASS_NAME` ile ayarlanan değerdir. İstemci kendi sabitini değil
+bu alanı süzgeç olarak kullanır — çünkü değer serviste yapılandırılabilir ve
+tahmin eden bir istemci iki yönde de yanılıyordu: servis başka bir sınıfa
+nişanlıyken otobüsü iniş pisti diye sunuyor, o filtrelendikten sonra ise
+servis doğru şekilde bir bulgu bildirirken hiçbir şey göstermiyordu. Alan
+eksik veya boş gelirse yanıt bozuk sayılır; istemci tahmine geri dönmez.
+
+Numaralar `HelipadDetectionClient` içinde atanır ve bir piste yapışır: her
+ankette kutular bir önceki ankettekilere en yakın eşleşmeye göre eşlenir,
+eşleştirme çiftleri mesafeye göre sıralanıp en yakından başlanarak tüketilir
+(ilk gelene vermek, yan yana geçen iki pistin numaralarını takas etmesinin tam
+yoludur), ve bir numara ancak `get_number_grace_seconds()` boyunca hiç
+bildirilmediğinde serbest kalır. Bu süre `max(number_grace_seconds, yoklama
+aralığı + istek zaman aşımı)`'dır: alt sınır canlı değerlerden gelir, çünkü
+ayarlar menüsü tespit aralığını çalışırken saniyelere çıkarabilir ve yalnızca
+sabit bir süre olsaydı her sağlıklı yanıt çifti arasında her numara düşerdi.
+Varsayılanlarda 3.5 saniyelik taban baskındır (yoklama + zaman aşımı = 1.8 s) ve
+bu kasıtlıdır: bir numara aynı zamanda pistin **kimliğidir**, ve kimliğin,
+ona bağlı inişten uzun yaşaması gerekir. `AutoLandingController` bir inişi
+bırakmadan önce `detection_timeout_seconds` (3.0 s) bekler; kimlik önce
+düşerse, bir an gözden kaybolup dönen pist yabancı olarak geri gelir ve iniş,
+pist apaçık ortadayken iptal olur. Bu ilişki yoruma bırakılmamıştır:
+`tests/static_check.gd` sevk edilen sahnede `get_number_grace_seconds() >
+detection_timeout_seconds` olduğunu doğrular.
+
+Numara ile kimlik ayrı şeylerdir. Numara oyuncunun bastığı **tuştur**, küçük
+olmak zorundadır ve bu yüzden geri dönüştürülür; `track_id` ise monotondur ve
+asla yeniden kullanılmaz. Otomatik iniş seçimden sonra numaraya değil kimliğe
+kilitlenir — aksi hâlde serbest kalan bir numarayı devralan başka bir pist,
+seçilen pist sanılabilirdi.
 
 Kutunun ekrandaki konumu, servisin döndürdüğü kutuyu `fpv_resolution` piksel
 uzayından panelin gerçekte gösterdiği alana ölçekler; `FpvPanel.panel_size` ile
@@ -343,13 +391,19 @@ Liste `capacity` (varsayılan 50) kaydında sabitlenir; dolduğunda en eski dü�
 
 ## Otomatik iniş modu
 
-Tespit sistemi bir helipad bulduğunda HUD'un altında bir teklif belirir:
-`Helipad tespit edildi — Otomatik iniş yapılsın mı?  [Enter] Onayla`. Onay
-verilene kadar hiçbir otomatik hareket başlamaz; teklif yalnızca kadrajda
-gerçekten bir pist varken durur, çünkü onayın koşulu ile teklifin koşulu aynı
-`can_approve()` çağrısıdır. Tespit kaybolursa teklif de kalkar.
+Tespit sistemi pist bulduğunda HUD'un altında bir teklif belirir:
+`Helipad tespit edildi — inecek pisti seçin:    [1] [2]` — parantez içindekiler
+o an kadrajda olan pistlerin numaralarıdır ve kutularının yanındaki numaralarla
+birebir aynıdır. Onay verilene kadar hiçbir otomatik hareket başlamaz; teklif
+ile eylem aynı `get_selectable_numbers()` çağrısından kurulur, dolayısıyla
+teklifin sunmadığı bir tuş hiçbir şey yapmaz.
 
-`Enter` ile onay verildiğinde sırayla: **Yaklaşılıyor** (hedefin üzerine yatay
+Tek onay yolu vardır: **pistin yanındaki numaraya basmak** — kadrajda tek pist
+varken bile. `Enter` ile ayrı bir kısayol yoktur ve bilerek kaldırılmıştır:
+hangi piste inileceği söylenmeden iniş başlatmanın bir yolu olurdu, ki seçimin
+var olma sebebi tam olarak budur.
+
+Numaraya basıldığında sırayla: **Yaklaşılıyor** (hedefin üzerine yatay
 yaklaşma, burun hedefe döner), **İniş yapılıyor** (hedef kilitlenir, alçalma
 hızı yere yaklaştıkça düşer), **İniş tamamlandı**. Her durum HUD'da yazar.
 İniş boyunca manuel kontroller devre dışıdır: uçuş tuşları okunmaz, fare
@@ -358,6 +412,16 @@ bilerek konuldu — hedef tahmini tam da o kameradan ölçülür, dolayısıyla 
 sırasında kamerayı süpürmek hedefi zeminde kaydırır ya da pisti kadrajdan
 çıkarıp tespit kaybı iptaline yol açar. `X` her an inişi iptal edip kontrolü
 geri verir; iptal, iniş ve durdurma hallerinde kamera kilidi de kalkar.
+
+Seçilen pistten sonrası, tek hedefli sürümün birebir aynı kodudur: hedef seçim
+anında sabitlenir ve yaklaşma, alçalma, watchdog'lar, iptaller ve dokunuş
+mantığının hiçbiri ikinci bir pistin var olduğunu öğrenmez. Diğer pistler
+boyunca izlenmeye devam eder — numaraları ve kutuları ekranda canlı kalır — ama
+iki kural onları süren inişin dışında tutar: yalnızca seçilen pist hedefi
+düzeltir ve **yalnızca seçilen pist tespit watchdog'unu sıfırlar**. İkincisi
+olmasa, kadrajdan geçen başka bir pist, kendi hedefi çoktan kaybolmuş bir inişi
+açık tutardı — drone, görüş alanında başka bir şey durduğu sürece bayat bir
+konuma körlemesine uçardı.
 
 ### Hedefin nasıl bulunduğu
 
@@ -441,15 +505,16 @@ güncellemek inişi pistin kenarına kaydırır.
 
 ## Doğrulama
 
-Toplam 14 doğrulama komutu vardır; 8'i headless, 6'sı gerçek bir pencerede
+Toplam 15 doğrulama komutu vardır; 8'i headless, 7'si gerçek bir pencerede
 render alır. Hepsi gerçek Godot motorunu çalıştırır. Kanıt dosyaları
 `test-output/` altına yazılır. Bu üç sayı elle sayılmaz:
 `tests/static_check.gd` aşağıdaki komutları sayar ve bu satırla
 karşılaştırır — daha önce iki kez eskimişti.
 
-Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **on dört** eylemin
-her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir, tabloda
-yazan tuşun bağlı kalması yeterlidir):
+Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **yirmi iki**
+eylemin her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir,
+tabloda yazan tuşun bağlı kalması yeterlidir), ve otomatik iniş kapılarının
+ölçtüğü hiçbir bina/ağaç/pist yerinden veya boyutundan oynamış mı:
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/static_check.gd
@@ -469,9 +534,13 @@ iniş, bloğa çarpma, fareyle dönüş sonrası burun yönünde uçuş, `R` ile
 bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd
 ```
 
-Otomatik iniş: hedef tahmininin geometrisi ve her reddetme yolu, onay kapısı,
-yaklaşma/alçalma durum makinesi, iki iptal kuralı, manuel kilit ve beş farklı
-başlangıç pozundan uçurulan tam inişler:
+Otomatik iniş: hedef tahmininin geometrisi ve her reddetme yolu, seçim kapısı,
+yaklaşma/alçalma durum makinesi, iki iptal kuralı, manuel kilit, hangi tuşa
+basıldığının hangi piste inildiğini belirlemesi, beş farklı başlangıç pozundan
+uçurulan tam inişler, üç çatı pistine (12/20/34 m) yapılan tam inişler, ve
+inişin gerçek istemcinin kendi HTTP yanıt yolundan sürülmesi. Kontrollerin bir
+kısmı gerçek zamanda uçurulan tam inişler olduğu için headless kapılar içinde
+en uzunudur; bu makinede ölçülen süre 4 dakika 41 saniye:
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/auto_landing_unit_test.gd
@@ -482,6 +551,15 @@ iniş, `X` ile iptal ve tespit kaybında güvenli durdurma:
 
 ```bash
 bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd
+```
+
+Çoklu hedef, gerçek pencerede: aynı karede numaralanmış iki pist (biri çatıda),
+numaraların pistlerine yapışması, basılan numaranın pistine inilmesi, büyütülmüş
+panellerin kalıcı HUD ile çakışmaması, `X` ile iptal ve seçilen pist
+kaybolduğunda — başka bir pist tüm kare boyunca görünürken — güvenli durdurma:
+
+```bash
+bash tools/godot.sh --path . --script res://tests/multi_target_scenario.gd
 ```
 
 Gerçek render: takip karesi ve tepeden helipad karesi kaydedilir, halkaların ve
@@ -632,9 +710,11 @@ projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
   deneyerek belirlenir — bazı backend'lerde render cihazı `null` görünse de geri
   okuma çalışır.
 - Panel, `reserved_left_px + panel_margin.x + panel_size.x + 2 × border_width`
-  genişliğine sığmadığında kendini gizler. Varsayılanlarda bu eşik **684 piksel**:
-  683 ve altında panel görünmez, 684 ve üstünde görünür. Amaç hız göstergesinin
-  üzerine binmemesi; `reserved_left_px` ile ayarlanabilir.
+  genişliğine sığmadığında kendini gizler. Varsayılanlarda bu eşik **844 piksel**
+  (340 + 20 + 480 + 4): 843 ve altında panel görünmez, 844 ve üstünde görünür.
+  Amaç hız göstergesinin üzerine binmemesi; `reserved_left_px` ile ayarlanabilir.
+  Panel büyüdükçe eşik de büyür, bu yüzden `tests/fpv_scenario.gd` eşiği sabit
+  bir listeden değil panelin kendi ayarlarından hesaplar.
 - `FpvPanel.panel_size` ile `FpvCameraRig.fpv_resolution` farklı olabilir ve
   artık normalde farklıdır: ayarlar menüsü feed çözünürlüğünü değiştirirken
   panelin ekrandaki boyutu sabit kalır, görüntü de `KEEP_ASPECT_CENTERED` ile
