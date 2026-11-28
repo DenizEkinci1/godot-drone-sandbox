@@ -15,9 +15,18 @@ extends SceneTree
 ## instead of (20, 676) and every panel hides itself for lack of room. Both
 ## belong to tests/lidar_scenario.gd, which runs in a real window.
 ##
-## The ground truth for "which returns are ground" is built here from collider
-## names, and only here. The detector never sees them: a detector reading
-## collider names would be reporting the scene graph rather than the sensor.
+## The sensor scans what the FPV camera sees. This gate checks that three ways,
+## each independent of the others: the sensor's pose and field ARE the camera's
+## (read off the Camera3D itself, not off the rig's exports); every point it
+## returns lies inside the camera's view cone, at the default tilt and at a
+## steep one; and what it sees depends on where the drone is facing.
+##
+## The ground truth for "which returns are ground" and "which object a return
+## belongs to" is built here from colliders, and only here. The gate casts its
+## own grid through the camera's view and labels each hit; it first proves that
+## grid returns exactly the sensor's cloud, so the labels are the sensor's
+## points' labels. The detector never sees them: a detector reading colliders
+## would be reporting the scene graph rather than the sensor.
 
 const DetectorScript := preload("res://scripts/lidar_cluster_detector.gd")
 
@@ -27,6 +36,38 @@ const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 
 ## Drone hull radius is 0.85 m; nothing the sensor returns may be inside it.
 const HULL_CLEARANCE := 1.0
+
+## Kriter 9: the camera's cone, 128 x 48, in six frames.
+const SHIPPED_COLUMNS := 128
+const SHIPPED_ROWS := 48
+const SHIPPED_SCAN_FRAMES := 6
+
+## A tilt far enough from the default that the two cones barely overlap: at
+## -12 the 95-degree field spans +35.5 to -59.5 degrees, at -60 it spans -12.5
+## to -107.5. A sensor that did not follow the camera would put most of its
+## points outside the tilted cone.
+const TILTED_PITCH := -60.0
+
+## Slack on the cone boundary, in tangent units (about 0.06 degrees at the
+## centre). The outermost rays sit half a cell inside the boundary, so a point
+## outside by more than this was not cast through the camera's view.
+const CONE_SLACK := 0.001
+
+## The headings the plan's per-heading figures were measured at.
+const HEADINGS: Array[float] = [0.0, 90.0, 180.0, 270.0]
+
+## Opposite headings cannot share most of what they see: the cone is 125.5
+## degrees wide, so the cones at 0 and 180 do not overlap at all. Anything both
+## see is something wide enough to reach into both. A 360-degree scanner sees
+## the same set from every heading, which is a share of 1.0.
+const MAX_SHARED_OPPOSITE := 0.5
+
+## Kriter 10.
+const GROUND_RECALL_TARGET := 95.0
+
+## How far the sensor's cloud may sit from the gate's own grid. The drone is
+## parked with no gravity and no velocity, so the two casts are the same rays.
+const SAME_RAY_TOLERANCE := 0.001
 
 const SHIPPED_HOLD_THRESHOLD := 0.25
 ## Lowered for the hold case only. Headless frames run far faster than real
@@ -45,12 +86,15 @@ func _initialize() -> void:
 	await physics_frame
 	await physics_frame
 
-	await _the_sensor_is_mounted_on_the_body(main)
-	await _one_revolution_casts_every_beam_once(main)
+	await _the_sensor_scans_from_the_cameras_view(main)
+	await _one_scan_covers_the_cone_once(main)
+	await _the_cloud_is_exactly_the_cameras_grid(main)
+	await _every_point_is_inside_the_cameras_cone(main)
+	await _what_is_seen_depends_on_the_heading(main)
 	await _the_sensor_never_returns_its_own_hull(main)
 	await _a_queued_request_cannot_pile_up(main)
-	await _a_single_beam_looks_down_the_middle(main)
-	await _the_ground_is_estimated_from_the_points(main)
+	await _the_grid_sits_at_cell_centres(main)
+	await _the_ground_is_removed_point_by_point(main)
 	await _clusters_are_extended_things_with_no_labels(main)
 	await _an_empty_cloud_detects_nothing()
 	await _a_cloud_with_no_floor_keeps_every_point()
@@ -60,55 +104,197 @@ func _initialize() -> void:
 	_finish()
 
 
-## The scanner's axis must not roll with the cosmetic lean.
+## The sensor's pose and field are the camera's, read off the Camera3D.
 ##
-## The body yaws; the forward and bank tilt belong to VisualPivot alone, and
-## drone_controller.gd states the same rule for its heading. Remounting the
-## sensor under the pivot would have it report a tilted world, so the mount
-## point is pinned here rather than left to whoever edits the scene next.
-func _the_sensor_is_mounted_on_the_body(main: Node) -> void:
+## Not off the rig's exports alone: the camera is what the player sees, and a
+## rig that exported 95 degrees while its camera drew something else would let
+## a check against the exports pass over a sensor scanning the wrong cone.
+func _the_sensor_scans_from_the_cameras_view(main: Node) -> void:
 	var drone := main.get_node("Drone") as Node3D
 	var sensor := drone.get_node_or_null("LidarSensor")
+	var rig := drone.get_node_or_null("VisualPivot/FpvRig") as Node3D
+	var camera := drone.get_node_or_null(
+		"VisualPivot/FpvRig/FpvViewport/FpvCamera"
+	) as Camera3D
 	_check("the_sensor_exists", sensor != null, "Drone/LidarSensor = %s" % str(sensor))
-	if sensor == null:
+	_check("the_fpv_camera_exists", rig != null and camera != null,
+		"rig = %s, camera = %s" % [str(rig), str(camera)])
+	if sensor == null or rig == null or camera == null:
 		return
-	_check("the_sensor_hangs_off_the_body_not_the_visual_pivot",
-		sensor.get_parent() == drone,
-		"parent is %s" % sensor.get_parent().name)
+	_check("the_sensor_reads_the_fpv_rig",
+		sensor.get_node_or_null(sensor.fpv_rig_path) == rig,
+		"fpv_rig_path = %s" % str(sensor.fpv_rig_path))
+
+	await _settled_sensor(main)
+	# The camera is posed in the rig's _process. process_frame fires BEFORE the
+	# nodes' _process, so the first await resumes ahead of the rig and the camera
+	# still holds its previous pose; the second resumes after it has run.
 	await process_frame
+	await process_frame
+	var view: Transform3D = sensor.call("get_view_transform")
+	_check("the_sensor_pose_is_the_cameras_pose",
+		view.is_equal_approx(camera.global_transform),
+		"sensor at %s looking %s, camera at %s looking %s" % [
+			str(view.origin), str(-view.basis.z),
+			str(camera.global_transform.origin), str(-camera.global_transform.basis.z),
+		])
+
+	# fpv_fov is vertical only because the camera keeps its height; pin that
+	# rather than assume it, since it decides which tangent is which.
+	_check("the_camera_field_is_vertical", camera.keep_aspect == Camera3D.KEEP_HEIGHT,
+		"keep_aspect = %d" % camera.keep_aspect)
+	var viewport := camera.get_viewport() as SubViewport
+	var tangent_v := tan(deg_to_rad(camera.fov) * 0.5)
+	var tangent_h := tangent_v * float(viewport.size.x) / float(viewport.size.y)
+	var tangents: Vector2 = sensor.call("get_frustum_tangents")
+	_check("the_sensor_field_is_the_cameras_field",
+		is_equal_approx(tangents.x, tangent_h) and is_equal_approx(tangents.y, tangent_v),
+		"sensor %.4f x %.4f, camera %.4f x %.4f (fov %.1f, %dx%d)" % [
+			tangents.x, tangents.y, tangent_h, tangent_v, camera.fov,
+			viewport.size.x, viewport.size.y,
+		])
 
 
-## A revolution is every beam once: channels x azimuth steps, no more, no less.
-func _one_revolution_casts_every_beam_once(main: Node) -> void:
+## Kriter 9: one scan is the whole cone once, 128 x 48, in six frames.
+func _one_scan_covers_the_cone_once(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
-	var captured := await _one_revolution(sensor, 60)
-	_check("a_revolution_completes", captured.size() == 1,
-		"%d revolutions" % captured.size())
+	_check("the_shipped_grid_is_128_by_48",
+		int(sensor.columns) == SHIPPED_COLUMNS and int(sensor.rows) == SHIPPED_ROWS,
+		"%d x %d" % [int(sensor.columns), int(sensor.rows)])
+	_check("the_shipped_scan_takes_six_frames",
+		int(sensor.scan_frames) == SHIPPED_SCAN_FRAMES,
+		"scan_frames = %d" % int(sensor.scan_frames))
+	var captured := await _one_scan(sensor, 60)
+	_check("a_scan_completes", captured.size() == 1, "%d scans" % captured.size())
 	if captured.is_empty():
 		return
-	var expected: int = int(sensor.channels) * int(sensor.azimuth_steps)
-	_check("a_revolution_casts_every_beam_once",
+	var expected: int = int(sensor.columns) * int(sensor.rows)
+	_check("a_scan_casts_every_ray_once",
 		int(sensor.get_last_ray_count()) == expected,
-		"%d rays for %d channels x %d azimuth steps" % [
-			int(sensor.get_last_ray_count()), int(sensor.channels),
-			int(sensor.azimuth_steps),
+		"%d rays for %d columns x %d rows" % [
+			int(sensor.get_last_ray_count()), int(sensor.columns), int(sensor.rows),
 		])
-	_check("a_revolution_returns_a_usable_cloud", captured[0].size() > 1000,
+	_check("a_scan_takes_the_configured_frames",
+		int(sensor.get_last_scan_slice_count()) == int(sensor.scan_frames),
+		"%d slices for scan_frames = %d" % [
+			int(sensor.get_last_scan_slice_count()), int(sensor.scan_frames),
+		])
+	_check("a_scan_returns_a_usable_cloud", captured[0].size() > 1000,
 		"%d points" % captured[0].size())
+
+
+## The sensor's cloud is the gate's own grid through the camera, point for point.
+##
+## This is what makes every label below the sensor's own: the gate's grid is
+## built from the camera's pose and the camera's field, and returns the same
+## points in the same order.
+func _the_cloud_is_exactly_the_cameras_grid(main: Node) -> void:
+	var sensor := await _settled_sensor(main)
+	var captured := await _one_scan(sensor, 60)
+	if captured.is_empty():
+		_check("the_cloud_is_exactly_the_cameras_grid", false, "no scan to measure")
+		return
+	var truth := _labelled_cone(main)
+	_check("the_cloud_is_exactly_the_cameras_grid",
+		_same_points(captured[0], truth["points"]),
+		_difference(captured[0], truth["points"]))
+
+
+## Kriter 11, first half: every returned point lies inside the camera's cone,
+## at the default tilt and at a steep one.
+##
+## The steep tilt is what proves the sensor FOLLOWS the camera rather than
+## having been built facing the default direction: the two cones barely
+## overlap, so most of a scan that ignored the tilt would land outside.
+func _every_point_is_inside_the_cameras_cone(main: Node) -> void:
+	var rig := main.get_node("Drone/VisualPivot/FpvRig")
+	var pitch_was := float(rig.fpv_pitch_degrees)
+	var default_cone: Transform3D = Transform3D.IDENTITY
+	var default_cloud := PackedVector3Array()
+	for pitch in [pitch_was, TILTED_PITCH]:
+		rig.fpv_pitch_degrees = pitch
+		var sensor := await _settled_sensor(main)
+		var captured := await _one_scan(sensor, 60)
+		if captured.is_empty():
+			_check("every_point_is_inside_the_cone_at_%d" % int(pitch), false, "no scan")
+			continue
+		var view: Transform3D = rig.call("get_view_transform")
+		var tangents: Vector2 = sensor.call("get_frustum_tangents")
+		var outside := _outside_cone(captured[0], view, tangents)
+		_check("every_point_is_inside_the_cone_at_%d_degrees" % int(pitch),
+			outside == 0,
+			"%d of %d points outside the cone" % [outside, captured[0].size()])
+		if is_equal_approx(pitch, pitch_was):
+			default_cone = view
+			default_cloud = captured[0]
+		else:
+			var tangents_default: Vector2 = sensor.call("get_frustum_tangents")
+			var tilted_outside_default := _outside_cone(captured[0], default_cone, tangents_default)
+			var default_outside_tilted := _outside_cone(default_cloud, view, tangents)
+			var share := float(tilted_outside_default) / float(maxi(1, captured[0].size()))
+			_check("tilting_the_camera_tilts_the_scan", share > 0.25,
+				"%.0f%% of the %d-degree scan lies outside the %d-degree cone; %.0f%% the other way" % [
+					100.0 * share, int(pitch), int(pitch_was),
+					100.0 * float(default_outside_tilted) / float(maxi(1, default_cloud.size())),
+				])
+	rig.fpv_pitch_degrees = pitch_was
+	await physics_frame
+
+
+## Kriter 11, second half: what the sensor sees depends on where it faces.
+##
+## Objects are counted by collider identity from the gate's own labelled grid,
+## which is first proven equal to the sensor's cloud at every heading.
+func _what_is_seen_depends_on_the_heading(main: Node) -> void:
+	var seen: Array[Dictionary] = []
+	var counts: Array[String] = []
+	var identical := true
+	var fewest_clusters := 1 << 30
+	for heading in HEADINGS:
+		var sensor := await _settled_sensor(main, heading)
+		var captured := await _one_scan(sensor, 60)
+		if captured.is_empty():
+			_check("a_scan_completes_at_heading_%d" % int(heading), false, "no scan")
+			return
+		var truth := _labelled_cone(main)
+		if not _same_points(captured[0], truth["points"]):
+			identical = false
+		seen.append(truth["objects"])
+		var detector = DetectorScript.new()
+		var clusters: Array = detector.detect(captured[0], sensor.call("get_last_scan_origin"))
+		fewest_clusters = mini(fewest_clusters, clusters.size())
+		counts.append("%d: %d objects, %d clusters" % [
+			int(heading), (truth["objects"] as Dictionary).size(), clusters.size()
+		])
+	await _settled_sensor(main)
+
+	_check("the_cloud_is_the_cameras_grid_at_every_heading", identical, str(counts))
+	var ahead_behind := _shared_share(seen[0], seen[2])
+	var left_right := _shared_share(seen[1], seen[3])
+	_check("opposite_headings_see_different_things",
+		ahead_behind < MAX_SHARED_OPPOSITE and left_right < MAX_SHARED_OPPOSITE,
+		"shared 0/180 %.2f, 90/270 %.2f | %s" % [ahead_behind, left_right, str(counts)])
+	# Kriter 8 at every heading, not only the one the plan was first measured at.
+	_check("every_heading_finds_three_clusters", fewest_clusters >= 3,
+		"fewest %d" % fewest_clusters)
 
 
 ## The hull is in the way and must be excluded.
 ##
 ## Measured before the exclusion existed: a downward beam from a mast above the
-## body returned "Drone @ 23.2m" and nothing else. If the exclusion regresses,
-## every beam stops on the drone and this check is what says so.
+## body returned "Drone @ 23.2m" and nothing else. The camera sits inside the
+## hull collider (0.52 m forward of its centre, radius 0.85 m), so with the
+## exclusion gone every ray would stop on the drone at once.
 func _the_sensor_never_returns_its_own_hull(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
-	var captured := await _one_revolution(sensor, 60)
+	var captured := await _one_scan(sensor, 60)
 	if captured.is_empty():
-		_check("the_cloud_clears_the_hull", false, "no revolution to measure")
+		_check("the_cloud_clears_the_hull", false, "no scan to measure")
 		return
-	var origin: Vector3 = (sensor as Node3D).global_transform * sensor.mount_offset
+	var origin: Vector3 = sensor.call("get_last_scan_origin")
+	var lens: Vector3 = (sensor.call("get_view_transform") as Transform3D).origin
+	_check("the_scan_is_cast_from_the_lens", origin.is_equal_approx(lens),
+		"scan origin %s, lens %s" % [str(origin), str(lens)])
 	var inside := 0
 	var nearest := INF
 	for point in captured[0]:
@@ -120,68 +306,99 @@ func _the_sensor_never_returns_its_own_hull(main: Node) -> void:
 		"%d points within %.1f m, nearest %.2f m" % [inside, HULL_CLEARANCE, nearest])
 
 
-## A mashed key must not turn into minutes of spinning.
+## A mashed key must not turn into seconds of scanning.
 func _a_queued_request_cannot_pile_up(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
-	var before: int = int(sensor.get_completed_revolutions())
+	var before: int = int(sensor.get_completed_scans())
 	for _index in range(5):
-		sensor.call("request_revolution")
+		sensor.call("request_scan")
 	var frames := 0
 	while frames < 90 and bool(sensor.call("is_scanning")):
 		await physics_frame
 		frames += 1
-	var revolutions: int = int(sensor.get_completed_revolutions()) - before
-	_check("five_requests_do_not_become_five_revolutions", revolutions <= 2,
-		"%d revolutions in %d frames" % [revolutions, frames])
-	_check("the_queue_cap_is_one", int(sensor.MAX_PENDING_REVOLUTIONS) == 1,
-		"MAX_PENDING_REVOLUTIONS = %d" % int(sensor.MAX_PENDING_REVOLUTIONS))
+	var scans: int = int(sensor.get_completed_scans()) - before
+	_check("five_requests_do_not_become_five_scans", scans <= 2,
+		"%d scans in %d frames" % [scans, frames])
+	_check("the_queue_cap_is_one", int(sensor.MAX_PENDING_SCANS) == 1,
+		"MAX_PENDING_SCANS = %d" % int(sensor.MAX_PENDING_SCANS))
 
 
-## One beam has no spacing to divide, so it must look along the middle of the
-## field rather than at its lower edge - which is where dividing by
-## channels - 1 would aim it, quietly pointing a one-beam rig at the floor.
-func _a_single_beam_looks_down_the_middle(main: Node) -> void:
+## Rays go through cell centres: a one-cell grid looks straight down the view
+## axis, and the outermost rays sit half a cell inside the cone's edge rather
+## than on it.
+func _the_grid_sits_at_cell_centres(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
-	var low: float = sensor.vertical_fov_min_degrees
-	var high: float = sensor.vertical_fov_max_degrees
-	var channels_was: int = sensor.channels
-	sensor.channels = 1
-	var pitch := float(sensor.call("_channel_pitch", 0))
-	sensor.channels = channels_was
-	_check("a_single_beam_aims_at_the_middle_of_the_field",
-		is_equal_approx(rad_to_deg(pitch), (low + high) * 0.5),
-		"%.2f deg, field %.1f..%.1f" % [rad_to_deg(pitch), low, high])
-	await process_frame
+	var single := float(sensor.call("_grid_coordinate", 0, 1))
+	_check("a_single_ray_looks_down_the_view_axis", is_zero_approx(single),
+		"coordinate %.4f" % single)
+	var first := float(sensor.call("_grid_coordinate", 0, SHIPPED_COLUMNS))
+	var last := float(sensor.call("_grid_coordinate", SHIPPED_COLUMNS - 1, SHIPPED_COLUMNS))
+	_check("the_outer_rays_sit_half_a_cell_inside_the_edge",
+		is_equal_approx(first, -last) and is_equal_approx(last, 1.0 - 1.0 / float(SHIPPED_COLUMNS)),
+		"first %.5f, last %.5f" % [first, last])
 
 
-## The ground is found from the cloud, and taken out of it.
+## Kriter 10: the ground is found from the cloud and taken out of it, measured
+## POINT BY POINT.
 ##
-## The share is measured against a ground truth built from collider names, so a
-## regression that silently stops removing the floor is named rather than
-## showing up later as one cluster containing the world.
-func _the_ground_is_estimated_from_the_points(main: Node) -> void:
-	var sensor := await _settled_sensor(main)
-	var truth := _ground_truth(main)
-	var captured := await _one_revolution(sensor, 60)
-	if captured.is_empty():
-		_check("the_ground_is_removed", false, "no revolution to measure")
-		return
-	var origin: Vector3 = (sensor as Node3D).global_transform * sensor.mount_offset
+## A count is not enough: removing every point would pass a count. So each
+## point's label is known (from the gate's grid, proven equal to the sensor's),
+## and the measure is which ground points went - recall - and which non-ground
+## points went with them - false removal, recorded here and bounded by its own
+## criterion.
+func _the_ground_is_removed_point_by_point(main: Node) -> void:
+	await _settled_sensor(main)
+	var truth := _labelled_cone(main)
+	var points: PackedVector3Array = truth["points"]
+	var is_ground: Array[bool] = truth["ground"]
 	var detector = DetectorScript.new()
-	detector.detect(captured[0], origin)
+	var standing: PackedVector3Array = detector.remove_ground(points)
 
 	_check("a_dominant_low_plane_is_found", bool(detector.get_last_ground_found()),
 		"found = %s" % str(detector.get_last_ground_found()))
 	_check("the_estimated_plane_is_the_real_one",
 		absf(float(detector.get_last_ground_height())) < 1.0,
 		"estimated y = %.2f, world boundary at y = 0" % float(detector.get_last_ground_height()))
-	var ground_hits: int = int(truth["ground"])
-	var removed: int = int(detector.get_last_ground_point_count())
-	var share := 100.0 * float(removed) / float(maxi(1, ground_hits))
-	_check("nearly_every_ground_return_is_removed", share >= 95.0,
-		"%d of a reference %d -> %.1f%%" % [removed, ground_hits, share])
-	_check("more_than_two_other_objects_were_in_view", int(truth["objects"]) >= 3,
-		"%d distinct non-ground colliders" % int(truth["objects"]))
+
+	var left := {}
+	for point in standing:
+		left[point] = int(left.get(point, 0)) + 1
+	var ground_total := 0
+	var ground_removed := 0
+	var other_total := 0
+	var other_removed := 0
+	for index in range(points.size()):
+		var point := points[index]
+		var removed := true
+		if int(left.get(point, 0)) > 0:
+			left[point] = int(left[point]) - 1
+			removed = false
+		if is_ground[index]:
+			ground_total += 1
+			if removed:
+				ground_removed += 1
+		else:
+			other_total += 1
+			if removed:
+				other_removed += 1
+	var recall := 100.0 * float(ground_removed) / float(maxi(1, ground_total))
+	var false_removal := 100.0 * float(other_removed) / float(maxi(1, other_total))
+	_check("nearly_every_ground_point_is_removed", recall >= GROUND_RECALL_TARGET,
+		"%d of %d ground points -> %.1f%% (target %.0f%%)" % [
+			ground_removed, ground_total, recall, GROUND_RECALL_TARGET,
+		])
+	# Recorded, not bounded here: Kriter 13 bounds it once the band is narrowed.
+	print("  NOTE ground_false_removal %d of %d non-ground points -> %.1f%%" % [
+		other_removed, other_total, false_removal,
+	])
+	_check("the_removal_is_consistent_with_its_count",
+		ground_removed + other_removed == int(detector.get_last_ground_point_count()),
+		"%d + %d vs reported %d" % [
+			ground_removed, other_removed, int(detector.get_last_ground_point_count()),
+		])
+	_check("more_than_two_other_objects_were_in_view",
+		(truth["objects"] as Dictionary).size() >= 3,
+		"%d distinct non-ground colliders" % (truth["objects"] as Dictionary).size())
 
 
 ## Clusters are real extended things, and carry no identity.
@@ -192,13 +409,12 @@ func _the_ground_is_estimated_from_the_points(main: Node) -> void:
 ## 0.0 x 13.9 x 19.2 m.
 func _clusters_are_extended_things_with_no_labels(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
-	var captured := await _one_revolution(sensor, 60)
+	var captured := await _one_scan(sensor, 60)
 	if captured.is_empty():
-		_check("clusters_are_reported", false, "no revolution to measure")
+		_check("clusters_are_reported", false, "no scan to measure")
 		return
-	var origin: Vector3 = (sensor as Node3D).global_transform * sensor.mount_offset
 	var detector = DetectorScript.new()
-	var clusters: Array = detector.detect(captured[0], origin)
+	var clusters: Array = detector.detect(captured[0], sensor.call("get_last_scan_origin"))
 
 	_check("clusters_are_reported", clusters.size() >= 3, "%d clusters" % clusters.size())
 	if clusters.is_empty():
@@ -280,23 +496,21 @@ func _the_key_taps_once_and_holds_continuously(main: Node) -> void:
 		"%.2f s" % float(input_node.hold_threshold_seconds))
 
 	# A tap, at the shipped threshold: down and straight back up.
-	var before: int = int(sensor.get_completed_revolutions())
+	var before: int = int(sensor.get_completed_scans())
 	await _tap()
 	var frames := 0
 	while frames < 90 and bool(sensor.call("is_scanning")):
 		await physics_frame
 		frames += 1
-	_check("a_tap_turns_exactly_once",
-		int(sensor.get_completed_revolutions()) - before == 1,
-		"%d revolutions in %d frames" % [
-			int(sensor.get_completed_revolutions()) - before, frames
-		])
+	_check("a_tap_scans_exactly_once",
+		int(sensor.get_completed_scans()) - before == 1,
+		"%d scans in %d frames" % [int(sensor.get_completed_scans()) - before, frames])
 	_check("a_tap_does_not_latch_continuous", not bool(sensor.call("is_continuous")),
 		"continuous = %s" % str(sensor.call("is_continuous")))
 
 	# A hold, with the threshold lowered so headless frames can reach it.
 	input_node.hold_threshold_seconds = TEST_HOLD_THRESHOLD
-	before = int(sensor.get_completed_revolutions())
+	before = int(sensor.get_completed_scans())
 	_send_key(true)
 	await _settle_input()
 	var waited := 0
@@ -307,20 +521,20 @@ func _the_key_taps_once_and_holds_continuously(main: Node) -> void:
 		"engaged after %d frames" % waited)
 	for _index in range(40):
 		await physics_frame
-	_check("holding_turns_more_than_once",
-		int(sensor.get_completed_revolutions()) - before >= 2,
-		"%d revolutions" % [int(sensor.get_completed_revolutions()) - before])
+	_check("holding_scans_more_than_once",
+		int(sensor.get_completed_scans()) - before >= 2,
+		"%d scans" % [int(sensor.get_completed_scans()) - before])
 
 	_send_key(false)
 	await _settle_input()
 	_check("releasing_stops_asking", not bool(sensor.call("is_continuous")),
 		"continuous = %s" % str(sensor.call("is_continuous")))
-	var at_release: int = int(sensor.get_completed_revolutions())
+	var at_release: int = int(sensor.get_completed_scans())
 	for _index in range(30):
 		await physics_frame
-	_check("releasing_leaves_at_most_one_revolution_in_flight",
-		int(sensor.get_completed_revolutions()) - at_release <= 1,
-		"%d trailing" % [int(sensor.get_completed_revolutions()) - at_release])
+	_check("releasing_leaves_at_most_one_scan_in_flight",
+		int(sensor.get_completed_scans()) - at_release <= 1,
+		"%d trailing" % [int(sensor.get_completed_scans()) - at_release])
 	input_node.hold_threshold_seconds = SHIPPED_HOLD_THRESHOLD
 
 	# The settings menu carries its own controls; a key typed into it is the
@@ -329,13 +543,13 @@ func _the_key_taps_once_and_holds_continuously(main: Node) -> void:
 	if menu != null and menu.has_method("set_open"):
 		menu.call("set_open", true)
 		await _settle_input()
-		before = int(sensor.get_completed_revolutions())
+		before = int(sensor.get_completed_scans())
 		await _tap()
 		for _index in range(20):
 			await physics_frame
 		_check("the_key_is_the_menus_while_the_menu_is_open",
-			int(sensor.get_completed_revolutions()) - before == 0,
-			"%d revolutions" % [int(sensor.get_completed_revolutions()) - before])
+			int(sensor.get_completed_scans()) - before == 0,
+			"%d scans" % [int(sensor.get_completed_scans()) - before])
 		menu.call("set_open", false)
 		await _settle_input()
 	else:
@@ -359,7 +573,7 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 		(panel.call("get_visible_lines") as Array).is_empty(),
 		"%d rows" % (panel.call("get_visible_lines") as Array).size())
 
-	sensor.call("request_revolution")
+	sensor.call("request_scan")
 	var frames := 0
 	while frames < 90 and (overlay.call("get_clusters") as Array).is_empty():
 		await physics_frame
@@ -398,32 +612,35 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 # --- helpers
 
 
-## The sensor, parked at the pose the plan's figures were measured at.
-func _settled_sensor(main: Node) -> Node:
+## The sensor, parked at the pose the plan's figures were measured at, facing
+## the given heading. The drone has no gravity and is given no velocity, so it
+## stays exactly here for the whole scan.
+func _settled_sensor(main: Node, heading_degrees: float = 0.0) -> Node:
 	var drone := main.get_node("Drone") as Node3D
 	drone.global_position = PROBE_POSITION
+	drone.rotation = Vector3(0.0, deg_to_rad(heading_degrees), 0.0)
 	drone.velocity = Vector3.ZERO
 	await physics_frame
 	await physics_frame
 	return drone.get_node("LidarSensor")
 
 
-## One revolution, captured by appending to an array.
+## One scan, captured by appending to an array.
 ##
 ## An array, not a variable: a lambda captures a local BY VALUE, so assigning
 ## the cloud to an outer variable inside the handler leaves that variable empty
 ## and the wait spins out. That cost a run that printed PASS over an empty
 ## cloud before this gate existed.
-func _one_revolution(sensor: Node, budget_frames: int) -> Array[PackedVector3Array]:
+func _one_scan(sensor: Node, budget_frames: int) -> Array[PackedVector3Array]:
 	var captured: Array[PackedVector3Array] = []
 	var handler := func(points: PackedVector3Array) -> void: captured.append(points)
-	sensor.connect("revolution_completed", handler)
-	sensor.call("request_revolution")
+	sensor.connect("scan_completed", handler)
+	sensor.call("request_scan")
 	var frames := 0
 	while frames < budget_frames and captured.is_empty():
 		await physics_frame
 		frames += 1
-	sensor.disconnect("revolution_completed", handler)
+	sensor.disconnect("scan_completed", handler)
 	return captured
 
 
@@ -446,45 +663,97 @@ func _tap() -> void:
 	await _settle_input()
 
 
-## Which returns are ground, and how many distinct things are in view.
+## The gate's own grid through the camera's view, with every hit labelled.
 ##
-## Built from collider names, which is legitimate HERE and nowhere else: a gate
-## needs an answer to measure the detector against, and the detector itself is
-## never given one.
-func _ground_truth(main: Node) -> Dictionary:
+## Built from the CAMERA - its pose, its vertical field and its viewport's
+## aspect - and from the sensor's grid size, which is the sensor's spec. Labels
+## come from colliders, which is legitimate HERE and nowhere else: a gate needs
+## an answer to measure the detector against, and the detector itself is never
+## given one.
+func _labelled_cone(main: Node) -> Dictionary:
 	var drone := main.get_node("Drone") as Node3D
 	var sensor := drone.get_node("LidarSensor")
+	var rig := drone.get_node("VisualPivot/FpvRig")
+	var ground_body := main.get_node("Ground")
 	var space := main.get_viewport().world_3d.direct_space_state
-	var origin: Vector3 = (sensor as Node3D).global_transform * sensor.mount_offset
-	var basis: Basis = (sensor as Node3D).global_transform.basis
+	var view: Transform3D = rig.call("get_view_transform")
+	var resolution: Vector2i = rig.fpv_resolution
+	var tangent_v := tan(deg_to_rad(float(rig.fpv_fov)) * 0.5)
+	var tangent_h := tangent_v * float(resolution.x) / float(resolution.y)
 	var exclude: Array[RID] = [(drone as CollisionObject3D).get_rid()]
-	var ground := 0
-	var others := {}
-	var channels: int = sensor.channels
-	var azimuths: int = sensor.azimuth_steps
-	var low: float = sensor.vertical_fov_min_degrees
-	var high: float = sensor.vertical_fov_max_degrees
-	for channel in range(channels):
-		var ratio := float(channel) / float(maxi(1, channels - 1))
-		var pitch := deg_to_rad(low + (high - low) * ratio)
-		for step in range(azimuths):
-			var yaw := TAU * float(step) / float(azimuths)
-			var direction := basis * Vector3(
-				cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)
-			)
+	var columns: int = sensor.columns
+	var rows: int = sensor.rows
+	var reach: float = sensor.max_range_metres
+
+	var points := PackedVector3Array()
+	var ground: Array[bool] = []
+	var objects := {}
+	for column in range(columns):
+		var x := (float(column) + 0.5) / float(columns) * 2.0 - 1.0
+		for row in range(rows):
+			var y := (float(row) + 0.5) / float(rows) * 2.0 - 1.0
+			var direction := view.basis * Vector3(x * tangent_h, y * tangent_v, -1.0).normalized()
 			var query := PhysicsRayQueryParameters3D.create(
-				origin, origin + direction * float(sensor.max_range_metres)
+				view.origin, view.origin + direction * reach
 			)
 			query.exclude = exclude
 			var hit := space.intersect_ray(query)
-			if hit.has("position"):
-				var collider = hit.get("collider")
-				var collider_name: String = collider.name if collider else "?"
-				if collider_name == "Ground":
-					ground += 1
-				else:
-					others[collider_name] = true
-	return {"ground": ground, "objects": others.size()}
+			if not hit.has("position"):
+				continue
+			points.append(hit["position"])
+			var collider = hit.get("collider")
+			var on_ground: bool = collider == ground_body
+			ground.append(on_ground)
+			if not on_ground and collider != null:
+				objects[(collider as Object).get_instance_id()] = true
+	return {"points": points, "ground": ground, "objects": objects}
+
+
+## How many points lie outside the cone of the given view and field.
+func _outside_cone(points: PackedVector3Array, view: Transform3D, tangents: Vector2) -> int:
+	var to_camera := view.affine_inverse()
+	var outside := 0
+	for point in points:
+		var local := to_camera * point
+		var depth := -local.z
+		if depth <= 0.0:
+			outside += 1
+			continue
+		if absf(local.x / depth) > tangents.x + CONE_SLACK \
+				or absf(local.y / depth) > tangents.y + CONE_SLACK:
+			outside += 1
+	return outside
+
+
+func _same_points(a: PackedVector3Array, b: PackedVector3Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for index in range(a.size()):
+		if a[index].distance_to(b[index]) > SAME_RAY_TOLERANCE:
+			return false
+	return true
+
+
+func _difference(a: PackedVector3Array, b: PackedVector3Array) -> String:
+	if a.size() != b.size():
+		return "sensor %d points, camera grid %d" % [a.size(), b.size()]
+	var worst := 0.0
+	for index in range(a.size()):
+		worst = maxf(worst, a[index].distance_to(b[index]))
+	return "%d points, largest gap %.6f m" % [a.size(), worst]
+
+
+## Share of the smaller set that the other also contains.
+func _shared_share(a: Dictionary, b: Dictionary) -> float:
+	var smaller := a if a.size() <= b.size() else b
+	var larger := b if smaller == a else a
+	if smaller.is_empty():
+		return 0.0
+	var shared := 0
+	for key in smaller:
+		if larger.has(key):
+			shared += 1
+	return float(shared) / float(smaller.size())
 
 
 func _check(name: String, passed: bool, detail: String) -> void:

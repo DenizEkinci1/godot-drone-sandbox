@@ -41,6 +41,7 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot bash tools/godot.sh --pat
 | `↑` / `↓` | Onboard (FPV) kamerayı yukarı/aşağı eğer; basılı tutunca sürer |
 | `1` … `9` | Ekranda o numarayla işaretlenmiş piste otomatik inişi başlatır |
 | `X` | Süren otomatik inişi iptal eder, kontrolü geri alır |
+| `L` | LiDAR: kısa bas = kameranın gördüğü yeri bir kez tara, basılı tut = sürekli tara |
 
 Tuşlar `project.godot` içinde InputMap eylemi olarak tanımlıdır ve
 `physical_keycode` kullanır: W/A/S/D, QWERTY olmayan düzenlerde de aynı fiziksel
@@ -637,17 +638,35 @@ yüzden on dakika sürer:
 bash tools/godot.sh --path . --script res://tests/soak_probe.gd
 ```
 
+Ölçüm yöntemi hakkında bir not: bu makinede ana döngü ekran tazeleme hızına
+sabitlenebiliyor (bkz. `tests/fpv_render_probe.gd`), ve Godot'un dokümanı
+`TIME_FPS`'in saniyede bir güncellendiğini söylüyor. Bu yüzden ortalama FPS tek
+başına ayırt edici değildir; kaydedilir ama testin dayandığı şey değildir.
+Gerçek sinyali bellek/nesne eğrileri ve kare süresinin eğilimi taşır — Godot
+orphan düğümleri sızıntı göstergesi olarak belgeliyor, Unity'nin resmi sızıntı
+iş akışı da aynı şekilde zaman içindeki bellek eğrisini karşılaştırmayı öneriyor.
+
 ### LiDAR nesne tespiti
 
-Drona monte dönen bir LiDAR her karede bir dilim tarar ve bir tam turu
-(16 kanal × 360 azimut = 5760 ışın) altı karede tamamlar — gerçek bir 10 Hz
-ünitenin tur süresi. `L` tuşuna kısa basmak bir tur ister, basılı tutmak sürekli
-tarar. Zemin düzlemi noktaların kendisinden kestirilip ayrılır, kalanı komşuluk
-ile kümelenir ve her küme için 3B kutu, mesafe ve boyut raporlanır. Çıktı
+LiDAR, FPV kamerasının gördüğü yeri tarar: ışınlarını kameranın bakış pozundan
+ve görüş açısından atar (95° dikey, 320×180 en-boy oranıyla ~125,5° yatay), ve
+`↑`/`↓` ile kamera eğildiğinde tarama da onunla eğilir. Drone'un arkası
+taranmaz. Bir tarama 128 sütun × 48 satır = 6144 ışındır, görüntü düzleminde
+eşit aralıklıdır ve her karede bir sütun dilimi olmak üzere altı karede
+tamamlanır — 10 Hz'lik bir katı-hal ünitesinin tarama süresi. Poz formülü tek
+yerdedir (`FpvCameraRig.get_view_transform()`); kamera da sensör de onu
+kullanır.
+
+`L` tuşuna kısa basmak bir tarama ister, basılı tutmak sürekli tarar. Zemin
+düzlemi noktaların kendisinden kestirilip ayrılır, kalanı komşuluk ile
+kümelenir ve her küme için 3B kutu, mesafe ve boyut raporlanır. Çıktı
 etiketsizdir: kümeleme ışının çarptığı düğümün adını okumaz.
 
 Sensör, kümeleme ve tuş davranışı headless ölçülür; raycast bir render cihazı
-gerektirmediği için aynı poz aynı bulutu verir:
+gerektirmediği için aynı poz aynı bulutu verir. Kapı, sensörün döndürdüğü her
+noktanın kamera konisinin içinde olduğunu (varsayılan eğimde ve -60°'de),
+bulutun kameranın ızgarasıyla nokta nokta aynı olduğunu ve görülen nesnelerin
+bakılan yöne bağlı olduğunu ölçer:
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/lidar_unit_test.gd
@@ -661,13 +680,8 @@ gizler; kare bütçesi de ancak gerçekten çizilen bir kareye karşı anlam ta�
 bash tools/godot.sh --path . --script res://tests/lidar_scenario.gd
 ```
 
-Ölçüm yöntemi hakkında bir not: bu makinede ana döngü ekran tazeleme hızına
-sabitlenebiliyor (bkz. `tests/fpv_render_probe.gd`), ve Godot'un dokümanı
-`TIME_FPS`'in saniyede bir güncellendiğini söylüyor. Bu yüzden ortalama FPS tek
-başına ayırt edici değildir; kaydedilir ama testin dayandığı şey değildir.
-Gerçek sinyali bellek/nesne eğrileri ve kare süresinin eğilimi taşır — Godot
-orphan düğümleri sızıntı göstergesi olarak belgeliyor, Unity'nin resmi sızıntı
-iş akışı da aynı şekilde zaman içindeki bellek eğrisini karşılaştırmayı öneriyor.
+`--evidence-name` bir dosya adı alır; yol ayırıcı veya `..` içeren bir ad
+reddedilir ve hiçbir şey yazılmaz.
 
 ## Proje yapısı
 
@@ -692,6 +706,11 @@ scripts/detection_history_panel.gd tespit geçmişi listesi
 scripts/landing_target_estimator.gd  tespit kutusundan 3B hedef konumu
 scripts/auto_landing_controller.gd   otomatik iniş otopilotu ve iptal kuralları
 scripts/auto_landing_hud.gd          iniş teklifi, durum yazısı ve iki tuş
+scripts/lidar_sensor.gd              kameranın konisini tarayan LiDAR
+scripts/lidar_cluster_detector.gd    zemin ayırma ve noktalardan kümeleme
+scripts/lidar_scan_input.gd          L tuşu: kısa bas / basılı tut
+scripts/lidar_overlay.gd             tespiti tutar, dünyada tel kafes kutular
+scripts/lidar_panel.gd               sağ alttaki LiDAR nesne listesi
 shaders/fpv_scanline.gdshader  scanline/gürültü ve sinyal bozulması efektleri
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır

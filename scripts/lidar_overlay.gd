@@ -1,7 +1,7 @@
 class_name LidarOverlay
 extends Node3D
 ##
-## Runs the detector on each finished revolution, keeps the result, and draws
+## Runs the detector on each finished scan, keeps the result, and draws
 ## one wireframe box per object in the world.
 ##
 ## It is the holder as well as the 3D renderer, the way DetectionHistory holds
@@ -9,8 +9,8 @@ extends Node3D
 ## clusters rather than detecting again, so the list on the HUD and the boxes in
 ## the world can never disagree about what was found.
 ##
-## Redrawn once per revolution, not once per frame. The cluster set only changes
-## when a revolution finishes - about every six frames while scanning, and never
+## Redrawn once per scan, not once per frame. The cluster set only changes
+## when a scan finishes - about every six frames while scanning, and never
 ## while idle - so rebuilding the line mesh on a frame timer would be work with
 ## nothing to show for it.
 ##
@@ -20,7 +20,7 @@ extends Node3D
 ## honestly measures, since the rays that sampled it are coplanar - draws as a
 ## flat rectangle rather than being padded out to look solid.
 
-## Emitted after a revolution has been detected, so the panel can redraw.
+## Emitted after a scan has been detected, so the panel can redraw.
 signal detection_updated
 
 ## The sensor to listen to.
@@ -53,11 +53,11 @@ func _ready() -> void:
 	_detector.ground_band_metres = ground_band_metres
 	_detector.cluster_voxel_metres = cluster_voxel_metres
 	_sensor = get_node_or_null(sensor_path)
-	if _sensor != null and _sensor.has_signal("revolution_completed"):
-		_sensor.connect("revolution_completed", _on_revolution_completed)
+	if _sensor != null and _sensor.has_signal("scan_completed"):
+		_sensor.connect("scan_completed", _on_scan_completed)
 
 
-## The objects found in the most recent revolution, largest first.
+## The objects found in the most recent scan, largest first.
 func get_clusters() -> Array:
 	return _clusters
 
@@ -67,7 +67,7 @@ func get_last_cloud_size() -> int:
 
 
 ## Microseconds the last detect() took. Read by the gate; detection runs once
-## per revolution rather than per frame, so this is not a frame cost.
+## per scan rather than per frame, so this is not a frame cost.
 func get_last_detect_usec() -> int:
 	return _last_detect_usec
 
@@ -92,7 +92,7 @@ func clear() -> void:
 	detection_updated.emit()
 
 
-func _on_revolution_completed(points: PackedVector3Array) -> void:
+func _on_scan_completed(points: PackedVector3Array) -> void:
 	var origin := global_transform.origin
 	if _sensor is Node3D:
 		origin = (_sensor as Node3D).global_transform.origin

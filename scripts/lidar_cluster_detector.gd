@@ -4,8 +4,8 @@ extends RefCounted
 ## Turns a LiDAR point cloud into objects, using nothing but the points.
 ##
 ## Two stages. First the ground is estimated from the cloud itself and removed;
-## measured in this scene, 43.4% of a revolution's returns are ground (test
-## record 1), and clustering without removing them yields one blob containing
+## measured in this scene with the first, spinning version of the sensor,
+## 43.4% of the returns were ground (test record 1), and clustering without removing them yields one blob containing
 ## the whole world. Then what is left is grouped by proximity, and each group
 ## is reported with its bounding box, its centre, its distance and its size.
 ##
@@ -52,7 +52,7 @@ class Cluster extends RefCounted:
 
 ## Thickness of the band removed around the estimated ground plane. Wide enough
 ## to take a plane that the sensor samples at slightly different heights across
-## a revolution, narrow enough to leave a kerb standing.
+## a scan, narrow enough to leave a kerb standing.
 var ground_band_metres: float = 0.60
 
 ## Which height in the sorted cloud is taken as the ground candidate. The fifth
@@ -103,21 +103,26 @@ func get_last_ground_found() -> bool:
 ## does not filter, weight or order the points, so a wrong origin cannot change
 ## which objects are found.
 func detect(points: PackedVector3Array, sensor_origin: Vector3) -> Array[Cluster]:
-	_last_ground_points = 0
-	_last_ground_height = 0.0
-	_last_ground_found = false
 	var result: Array[Cluster] = []
-	if points.is_empty():
-		return result
-
-	var standing := _remove_ground(points)
+	var standing := remove_ground(points)
 	if standing.is_empty():
 		return result
 	return _cluster(standing, sensor_origin)
 
 
-## Drop the band around the dominant low plane.
-func _remove_ground(points: PackedVector3Array) -> PackedVector3Array:
+## Drop the band around the dominant low plane, and return what is left.
+##
+## Public so a gate can measure the removal POINT BY POINT - which of the points
+## it knows to be ground were taken, and which of the points it knows are not
+## ground were taken with them. A count alone cannot tell those apart: a
+## detector that removed everything would pass a count.
+func remove_ground(points: PackedVector3Array) -> PackedVector3Array:
+	_last_ground_points = 0
+	_last_ground_height = 0.0
+	_last_ground_found = false
+	if points.is_empty():
+		return points
+
 	var heights := PackedFloat32Array()
 	heights.resize(points.size())
 	for index in range(points.size()):
@@ -153,8 +158,8 @@ func _remove_ground(points: PackedVector3Array) -> PackedVector3Array:
 ## Group by voxel adjacency.
 ##
 ## A voxel grid rather than pairwise distances: this runs on a few thousand
-## points every revolution, and the pairwise form is quadratic. Neighbours are
-## the 26 surrounding cells, so a face sampled unevenly across a revolution
+## points every scan, and the pairwise form is quadratic. Neighbours are
+## the 26 surrounding cells, so a face sampled unevenly across a scan
 ## still joins up instead of splitting into stripes.
 func _cluster(points: PackedVector3Array, sensor_origin: Vector3) -> Array[Cluster]:
 	var edge: float = maxf(0.01, cluster_voxel_metres)

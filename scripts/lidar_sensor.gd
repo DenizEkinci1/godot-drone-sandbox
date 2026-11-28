@@ -1,106 +1,117 @@
 class_name LidarSensor
 extends Node3D
 ##
-## A spinning LiDAR mounted on the drone.
+## A forward-looking LiDAR that scans exactly what the FPV camera sees.
 ##
-## Sweeps a vertical fan of rays through a slice of azimuth every physics frame
-## and accumulates the hits in world space. When the azimuth cursor wraps, one
-## revolution is finished and the accumulated cloud is published.
+## It casts a grid of rays across the onboard camera's own field of view, from
+## the camera's own position, along the camera's own view direction - so when
+## the camera tilts with the Up/Down keys, the scan tilts with it, and what is
+## behind the drone is never scanned. That is the solid-state, camera-aligned
+## kind of unit a real drone sensor head carries, and it is what the user
+## asked for after trying the first version in the field: "sadece kameranın
+## gördüğü yeri yapması gerekmiyor mu". The first version was a 360-degree
+## spinning scanner; with a 120 m range in a world about 200 m across it saw
+## most of the map from the middle, behind the drone included.
 ##
-## Why a slice per frame rather than a whole revolution at once. Measured in
-## this scene at 16 channels x 360 azimuth steps (test record 1): a full
-## revolution is 5760 rays and costs 6.86 ms, which is 41% of a 16.67 ms frame
-## at 60 fps. Spread over revolution_frames the per-frame cost is 960 rays and
-## about 1.14 ms. It is also what the hardware does: a real unit at 10 Hz takes
-## 100 ms to come round, which is six frames at 60 fps, so the drone genuinely
-## has moved between the first point and the last. That motion distortion is
-## kept rather than hidden - each slice is cast from the pose the sensor
-## actually has on that frame.
+## The view is READ from the FPV rig, never copied: its pose comes from
+## FpvCameraRig.get_view_transform(), the same method the onboard camera itself
+## is posed from, and its field of view and aspect from the rig's fpv_fov and
+## fpv_resolution. Change the camera and the scan follows. A second copy of the
+## pose formula would drift from the first the moment one of them was edited.
 ##
-## Two details that are easy to get wrong and are handled deliberately:
+## The grid is evenly spaced in the IMAGE PLANE, not in angle, so each ray
+## corresponds to a pixel position the camera actually draws. 128 columns by
+## 48 rows across the camera's 95-degree vertical and ~125.5-degree horizontal
+## field is about one degree by two. Measured at the reference pose (test record
+## 26) the scan sees 19, 16, 6 and 9 distinct objects at headings 0, 90, 180 and
+## 270 - where the spinning version saw 25 regardless of heading.
 ##
-##   * The drone's own hull is in the way. A ray cast from a mast above the body
-##     and aimed downward hits the drone's own collider: measured, the first
-##     probe from 25 m returned "Drone @ 23.2m" and nothing else. The owning
-##     CollisionObject3D is excluded from every query, found by walking up the
-##     tree so that remounting the sensor cannot silently break it.
-##   * The mount is a child of the drone BODY, not of VisualPivot. The body
-##     yaws; the forward and bank tilt belong to VisualPivot alone and the
-##     collision body stays upright. drone_controller.gd states the same rule
-##     for its heading - "the heading comes from the body basis, never from the
-##     tilted visual pivot" - and a scanner whose axis rolled with a cosmetic
-##     lean would report a tilted world.
+## A scan is spread over scan_frames physics frames, one slice of columns per
+## frame. Six frames at 60 Hz is a 10 Hz scan, which is the rate solid-state
+## units of this class run at, and it keeps any single frame from paying for
+## all 6144 rays. Each slice is cast from the pose the camera has on that frame,
+## so the drone genuinely moves during a scan and that distortion is kept rather
+## than hidden.
+##
+## The drone's own hull is excluded from every ray. A ray cast from inside or
+## above the body and aimed down strikes its own collider - measured, the very
+## first probe from 25 m returned "Drone @ 23.2m" and nothing else. Every owning
+## CollisionObject3D is found by walking up the tree, so remounting this node
+## cannot silently break it.
 ##
 ## This node answers what it saw. It does not decide what the points mean:
 ## grouping them into objects is lidar_cluster_detector.gd's job, and nothing
 ## here reads the name of what a ray struck.
 
-## Emitted when a full revolution finishes, with every point it collected in
-## world space. The array is a fresh copy, so a consumer may keep it.
-signal revolution_completed(points: PackedVector3Array)
+## Emitted when a full scan finishes, with every point it collected in world
+## space. The array is a fresh copy, so a consumer may keep it.
+signal scan_completed(points: PackedVector3Array)
 
-## How many revolutions may be queued at once. See request_revolution().
-const MAX_PENDING_REVOLUTIONS: int = 1
+## How many scans may be queued at once. See request_scan().
+const MAX_PENDING_SCANS: int = 1
 
-## Vertical beam count. 16 matches the class of unit this models.
-@export_range(1, 128, 1) var channels: int = 16:
+## The FPV rig whose view this scans. Its pose, field of view and aspect are
+## read every frame.
+@export var fpv_rig_path: NodePath
+
+## Grid across the camera's field of view. 128 x 48 is about one degree by two;
+## 128 x 32 was measured too sparse vertically to join a building face into one
+## object at heading 90 (test record 26).
+@export_range(1, 1024, 1) var columns: int = 128:
 	set(value):
-		channels = maxi(1, value)
+		columns = maxi(1, value)
 
-## Azimuth samples per revolution. 360 is one degree of horizontal resolution.
-@export_range(4, 4096, 1) var azimuth_steps: int = 360:
+@export_range(1, 512, 1) var rows: int = 48:
 	set(value):
-		azimuth_steps = maxi(4, value)
-
-## Vertical field of view. Negative looks down, which is where the ground and
-## the landing pads are; a little positive keeps building walls in view.
-@export_range(-89.0, 0.0, 0.5) var vertical_fov_min_degrees: float = -25.0
-@export_range(0.0, 89.0, 0.5) var vertical_fov_max_degrees: float = 10.0
+		rows = maxi(1, value)
 
 ## Beyond this, a beam returns nothing. 120 m covers this world's far side.
 @export_range(1.0, 1000.0, 1.0) var max_range_metres: float = 120.0
 
-## How many physics frames one revolution is spread over. Six frames at 60 Hz
-## is a 10 Hz scanner, which is the rate the modelled hardware runs at.
-@export_range(1, 120, 1) var revolution_frames: int = 6:
+## Physics frames one scan is spread over. Six at 60 Hz is a 10 Hz scan.
+@export_range(1, 120, 1) var scan_frames: int = 6:
 	set(value):
-		revolution_frames = maxi(1, value)
+		scan_frames = maxi(1, value)
 
-## Where the scanner sits relative to the body origin. Above the hull, so the
-## downward fan clears it even before the exclusion below applies.
-@export var mount_offset: Vector3 = Vector3(0.0, 0.45, 0.0)
-
-var _azimuth_cursor: int = 0
+var _rig: Node3D = null
+var _cursor: int = 0
 var _accumulating: PackedVector3Array = PackedVector3Array()
-var _last_cloud: PackedVector3Array = PackedVector3Array()
 var _last_ray_count: int = 0
-var _rays_this_revolution: int = 0
-var _pending_revolutions: int = 0
+var _rays_this_scan: int = 0
+var _slices_this_scan: int = 0
+var _last_scan_slices: int = 0
+var _pending_scans: int = 0
 var _continuous: bool = false
-var _completed_revolutions: int = 0
+var _completed_scans: int = 0
 var _excluded: Array[RID] = []
 var _last_slice_rays: int = 0
 var _last_slice_usec: int = 0
+var _slice_origin: Vector3 = Vector3.ZERO
+var _last_scan_origin: Vector3 = Vector3.ZERO
+var _warned_about_rig: bool = false
 
 
 func _ready() -> void:
 	_excluded = _own_bodies()
+	_rig = get_node_or_null(fpv_rig_path) as Node3D
 
 
-## Ask for a fresh full revolution. Calling it while one is in flight queues
-## the next rather than restarting the current one, so a request can never
-## produce half a cloud.
+## Ask for a full scan. It never restarts a scan in flight, so a request can
+## never produce half a cloud.
 ##
-## The queue is capped at one on purpose. "Make sure a fresh revolution
-## happens" is the whole meaning of the request, and one pending revolution
-## already satisfies it; letting the count grow would turn a mashed key into
-## minutes of spinning that the asker cannot tell apart from a single scan.
-func request_revolution() -> void:
-	_pending_revolutions = mini(_pending_revolutions + 1, MAX_PENDING_REVOLUTIONS)
+## A request made while a scan is already in flight is satisfied by THAT scan:
+## the pending count is spent when a scan finishes, and it is capped at one, so
+## the second request finds it already full. Two taps within one scan (about
+## 100 ms at the shipped rate) therefore give one scan, not two - measured, five
+## requests in a row give one. The cap is deliberate: letting the count grow
+## would turn a mashed key into seconds of scanning that the asker cannot tell
+## apart from a single one.
+func request_scan() -> void:
+	_pending_scans = mini(_pending_scans + 1, MAX_PENDING_SCANS)
 
 
-## Keep revolving until told otherwise. The revolution in flight is finished
-## either way; turning this off never truncates a cloud mid-sweep.
+## Keep scanning until told otherwise. The scan in flight is finished either
+## way; turning this off never truncates a cloud mid-sweep.
 func set_continuous(enabled: bool) -> void:
 	_continuous = enabled
 
@@ -109,71 +120,99 @@ func is_continuous() -> bool:
 	return _continuous
 
 
-## True while a revolution is actually being swept, which is not the same as
-## having work queued: a queued revolution begins on the next physics frame.
+## True while a scan is actually being swept or is queued to start on the next
+## physics frame.
 func is_scanning() -> bool:
-	return _continuous or _pending_revolutions > 0 or _azimuth_cursor > 0
+	return _continuous or _pending_scans > 0 or _cursor > 0
 
 
-## The most recently completed revolution. Empty until the first one finishes.
-func get_last_cloud() -> PackedVector3Array:
-	return _last_cloud.duplicate()
-
-
-## How many rays the last completed revolution actually cast. This is the
-## number a gate checks against channels * azimuth_steps; it counts rays cast,
-## not points returned, because a beam that reaches nothing is still a beam.
+## How many rays the last completed scan actually cast. This is the number a
+## gate checks against columns * rows; it counts rays cast, not points returned,
+## because a beam that reaches nothing is still a beam.
 func get_last_ray_count() -> int:
 	return _last_ray_count
 
 
-func get_completed_revolutions() -> int:
-	return _completed_revolutions
+func get_completed_scans() -> int:
+	return _completed_scans
 
 
-## Cost of the most recent slice, in microseconds, with the rays it cast. Read
-## by the windowed gate to hold the per-frame budget; kept here rather than
-## measured from outside because only this node knows where its own sweep began
-## and ended.
+## How many physics frames the last completed scan was swept over - one slice
+## is one frame. A gate checks it against scan_frames.
+func get_last_scan_slice_count() -> int:
+	return _last_scan_slices
+
+
+## Where the last completed scan was cast from - the camera's position on its
+## final slice. This is the point a reported distance is measured from; the
+## node's own origin is the hull centre, about half a metre behind the lens.
+func get_last_scan_origin() -> Vector3:
+	return _last_scan_origin
+
+
+## Cost of the most recent slice, in microseconds, with the rays it cast.
 func get_last_slice_cost() -> Dictionary:
 	return {"rays": _last_slice_rays, "microseconds": _last_slice_usec}
 
 
+## The camera's field of view as this sensor sees it: the tangents of the half
+## angles, horizontal then vertical. Read by the gates, so they check against
+## the same frustum this node casts into rather than re-deriving it.
+func get_frustum_tangents() -> Vector2:
+	if not _rig_is_usable():
+		return Vector2.ZERO
+	var vertical := tan(deg_to_rad(float(_rig.get("fpv_fov"))) * 0.5)
+	var resolution: Vector2i = _rig.get("fpv_resolution")
+	var aspect := float(resolution.x) / float(maxi(1, resolution.y))
+	return Vector2(vertical * aspect, vertical)
+
+
+## The camera pose this sensor scans from, exactly as the camera is posed.
+func get_view_transform() -> Transform3D:
+	if not _rig_is_usable():
+		return global_transform
+	return _rig.call("get_view_transform")
+
+
 func _physics_process(_delta: float) -> void:
-	if not (_continuous or _pending_revolutions > 0 or _azimuth_cursor > 0):
+	if not is_scanning():
 		_last_slice_rays = 0
 		_last_slice_usec = 0
 		return
 	_sweep_one_slice()
 
 
-## One frame's worth of azimuth columns, each a full vertical fan.
+## One frame's worth of columns, each a full vertical line of rays.
 ##
-## The cursor is the only state that decides where the sweep is; the slice
-## width is recomputed from azimuth_steps and revolution_frames every frame so
-## that changing either export live cannot leave a revolution unfinishable.
+## The column width is recomputed every frame from columns and scan_frames, so
+## changing either export live cannot leave a scan unfinishable.
 func _sweep_one_slice() -> void:
 	var space := _space_state()
 	if space == null:
 		return
+	if not _rig_is_usable():
+		return
 
-	var columns := _columns_per_slice()
-	var origin := global_transform * mount_offset
-	var basis := global_transform.basis
+	var view := get_view_transform()
+	var tangents := get_frustum_tangents()
+	var origin := view.origin
+	_slice_origin = origin
+	var width := _columns_per_slice()
 	var started := Time.get_ticks_usec()
 	var cast := 0
 
-	for _column in range(columns):
-		if _azimuth_cursor >= azimuth_steps:
+	for _column in range(width):
+		if _cursor >= columns:
 			break
-		var yaw := TAU * float(_azimuth_cursor) / float(azimuth_steps)
-		for channel in range(channels):
-			var pitch := _channel_pitch(channel)
-			# Local direction, then rotated into the sensor's own frame, so the
-			# fan turns with the drone's heading instead of with the world.
-			var direction := basis * Vector3(
-				cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)
-			)
+		var x := _grid_coordinate(_cursor, columns)
+		for row in range(rows):
+			var y := _grid_coordinate(row, rows)
+			# Camera space looks down -Z. The point (x*tan_h, y*tan_v, -1) is on
+			# the image plane one unit in front of the lens; normalising it gives
+			# the ray through that pixel.
+			var direction := view.basis * Vector3(
+				x * tangents.x, y * tangents.y, -1.0
+			).normalized()
 			var query := PhysicsRayQueryParameters3D.create(
 				origin, origin + direction * max_range_metres
 			)
@@ -182,50 +221,58 @@ func _sweep_one_slice() -> void:
 			var hit := space.intersect_ray(query)
 			if hit.has("position"):
 				_accumulating.append(hit["position"])
-		_azimuth_cursor += 1
+		_cursor += 1
 
-	_rays_this_revolution += cast
+	_rays_this_scan += cast
+	_slices_this_scan += 1
 	_last_slice_rays = cast
 	_last_slice_usec = Time.get_ticks_usec() - started
 
-	if _azimuth_cursor >= azimuth_steps:
-		_finish_revolution()
+	if _cursor >= columns:
+		_finish_scan()
 
 
-func _finish_revolution() -> void:
-	_last_cloud = _accumulating
-	_last_ray_count = _rays_this_revolution
-	_completed_revolutions += 1
+func _finish_scan() -> void:
+	var finished := _accumulating
+	_last_ray_count = _rays_this_scan
+	_last_scan_slices = _slices_this_scan
+	_last_scan_origin = _slice_origin
+	_completed_scans += 1
 	_accumulating = PackedVector3Array()
-	_rays_this_revolution = 0
-	_azimuth_cursor = 0
-	if _pending_revolutions > 0:
-		_pending_revolutions -= 1
-	revolution_completed.emit(_last_cloud.duplicate())
+	_rays_this_scan = 0
+	_slices_this_scan = 0
+	_cursor = 0
+	if _pending_scans > 0:
+		_pending_scans -= 1
+	scan_completed.emit(finished)
 
 
-## Azimuth columns to cover this frame.
+## Position of cell index across a grid of count cells, in -1..1, at the cell's
+## centre. Centres rather than edges, so the outermost rays sit half a cell in
+## from the frustum boundary instead of on it.
+func _grid_coordinate(index: int, count: int) -> float:
+	return (float(index) + 0.5) / float(count) * 2.0 - 1.0
+
+
+## Columns to cover this frame.
 ##
-## Rounded up, so revolution_frames is a ceiling on how long a revolution takes
-## rather than a figure the sweep can overrun: 360 over 6 is exactly 60, but 360
-## over 7 is 51.4 and rounding down would need an eighth frame to finish.
+## Rounded up, so scan_frames is a ceiling on how long a scan takes rather than
+## a figure the sweep can overrun: 128 over 6 is 21.3, and rounding down would
+## need a seventh frame to finish.
 func _columns_per_slice() -> int:
-	return maxi(1, int(ceil(float(azimuth_steps) / float(revolution_frames))))
+	return maxi(1, int(ceil(float(columns) / float(scan_frames))))
 
 
-## Elevation of one beam, evenly spaced across the vertical field of view.
-##
-## A single-channel sensor has no spacing to divide, so it looks along the
-## middle of the field rather than at its lower edge - which is what dividing
-## by channels - 1 would give after a clamp, and would quietly aim a
-## one-beam configuration at the floor.
-func _channel_pitch(channel: int) -> float:
-	var low := minf(vertical_fov_min_degrees, vertical_fov_max_degrees)
-	var high := maxf(vertical_fov_min_degrees, vertical_fov_max_degrees)
-	if channels <= 1:
-		return deg_to_rad((low + high) * 0.5)
-	var ratio := float(channel) / float(channels - 1)
-	return deg_to_rad(low + (high - low) * ratio)
+func _rig_is_usable() -> bool:
+	if _rig != null and is_instance_valid(_rig) and _rig.has_method("get_view_transform"):
+		return true
+	if not _warned_about_rig:
+		_warned_about_rig = true
+		push_warning(
+			"LidarSensor has no usable FPV rig at %s, so it cannot know what the "
+			% str(fpv_rig_path) + "camera sees and does not scan."
+		)
+	return false
 
 
 func _space_state() -> PhysicsDirectSpaceState3D:

@@ -3,11 +3,10 @@ extends Node
 ##
 ## Turns the scan key into sensor commands.
 ##
-## A tap scans once; holding the key keeps the scanner turning until it is let
+## A tap scans once; holding the key keeps the scanner scanning until it is let
 ## go. Both come from one key, which is what makes the distinction worth
-## writing down: the tap has to produce a whole revolution even though the key
-## was already up long before that revolution finishes, and the hold must not
-## also fire a tap.
+## writing down: the tap has to produce a whole scan even though the key may be
+## up before that scan finishes, and the hold must not also fire a tap.
 ##
 ## Why this is its own node rather than part of lidar_sensor.gd. The sensor is
 ## a device; whether a key press belongs to the scanner at all is a HUD
@@ -24,9 +23,10 @@ extends Node
 @export var settings_menu_path: NodePath
 
 ## Held longer than this and the key means "keep scanning" rather than "scan
-## once". 250 ms is above a deliberate tap and below a held key, and it is
-## shorter than one revolution (about 100 ms at the shipped rate) so a hold is
-## recognised before the tap's own revolution has finished.
+## once". 250 ms is above a deliberate tap and below a held key. It is LONGER
+## than one scan (about 100 ms at the shipped rate), so the scan the press asked
+## for has already finished when a hold is recognised; continuous scanning then
+## follows it, about 150 ms later.
 @export_range(0.05, 2.0, 0.01) var hold_threshold_seconds: float = 0.25
 
 var _sensor: Node = null
@@ -66,15 +66,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		_pressed_at_msec = Time.get_ticks_msec()
 		_hold_engaged = false
 		# Asked for on the way down, not on release. A tap must deliver a whole
-		# revolution, and a revolution takes about six frames - far longer than
-		# the key is down - so waiting for the release would only delay it.
-		_sensor.call("request_revolution")
+		# scan, and a scan takes about six frames - so waiting for the release
+		# would only delay it.
+		_sensor.call("request_scan")
 		return
 
 	_pressed_at_msec = -1
 	if _hold_engaged:
 		_hold_engaged = false
-		# Stops asking for more; the revolution in flight still finishes, so a
+		# Stops asking for more; the scan in flight still finishes, so a
 		# release never leaves half a cloud on screen.
 		_sensor.call("set_continuous", false)
 

@@ -5,12 +5,12 @@ extends Control
 ##
 ## Rendering only. It holds no detection of its own and decides nothing about
 ## what counts as an object; it redraws from LidarOverlay whenever that node
-## reports a new revolution, so the list and the boxes in the world are always
+## reports a new scan, so the list and the boxes in the world are always
 ## the same result.
 ##
 ## Rows are recycled rather than rebuilt, the same way DetectionHistoryPanel
 ## does it: the cluster count is capped, so the number of rows needed has a
-## fixed maximum, and creating and freeing Labels every revolution for the
+## fixed maximum, and creating and freeing Labels every scan for the
 ## length of a session is churn with nothing to show for it.
 ##
 ## Placed under the detection-history panel on the right. That panel is 484x190
@@ -180,7 +180,7 @@ func _apply_layout() -> void:
 
 
 ## Redraws from the overlay. Rows already allocated are reused; only their text
-## and visibility change, so nothing is created or freed per revolution.
+## and visibility change, so nothing is created or freed per scan.
 func _refresh() -> void:
 	var lines := get_visible_lines()
 	if _empty != null:

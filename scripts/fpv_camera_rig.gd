@@ -363,14 +363,24 @@ func _apply_camera_settings() -> void:
 	_camera.fov = fpv_fov
 
 
-## Copies this node's pose onto the onboard camera, applying the exported tilt.
-## The camera cannot inherit it: its parent is a SubViewport, not a Node3D.
+## Where the onboard camera is and where it looks, in world space: this node's
+## pose with the exported tilt applied. Camera space looks down -Z.
+##
+## This is the one place the formula lives. The camera is posed from it, and
+## the LiDAR scans from it, so the two cannot disagree about what "the camera's
+## view" means.
+func get_view_transform() -> Transform3D:
+	var pose := global_transform.orthonormalized()
+	pose.basis = pose.basis * Basis(Vector3.RIGHT, deg_to_rad(fpv_pitch_degrees))
+	return pose
+
+
+## Copies the view pose onto the onboard camera. The camera cannot inherit it:
+## its parent is a SubViewport, not a Node3D.
 func _sync_camera_pose() -> void:
 	if _camera == null:
 		return
-	var pose := global_transform.orthonormalized()
-	pose.basis = pose.basis * Basis(Vector3.RIGHT, deg_to_rad(fpv_pitch_degrees))
-	_camera.global_transform = pose
+	_camera.global_transform = get_view_transform()
 
 
 ## Attempts the readback and records what it learned. Returns null when the

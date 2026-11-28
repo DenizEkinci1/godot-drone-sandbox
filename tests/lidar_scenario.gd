@@ -11,13 +11,16 @@ extends SceneTree
 ##     bottom-anchored controls - the control hint measures at (20, 20) instead
 ##     of (20, 676) and every panel hides itself for lack of room. Asserting
 ##     "the panels do not overlap" there measures the viewport, not the layout.
-##   * The per-frame cost. The scanner spreads a revolution over several frames
-##     precisely so no single frame pays for all 5760 beams, and that only
+##   * The per-frame cost. The scanner spreads a scan over several frames
+##     precisely so no single frame pays for all 6144 rays, and that only
 ##     means something against a frame the renderer is actually drawing.
 ##
 ## Writes machine-readable proof to test-output/LIDAR-E2E.json. The name
 ## is this phase's own; the flag below exists so a later contract borrowing
 ## this gate writes under its own namespace instead of replacing this verdict.
+## The name is a FILE name: one containing a path separator or ".." is refused
+## and nothing is written, so a caller cannot place evidence outside
+## test-output/ by accident or otherwise.
 
 const EVIDENCE_DIR := "res://test-output"
 ## This phase's own artifact. A borrowing caller passes
@@ -26,9 +29,9 @@ const DEFAULT_EVIDENCE_NAME := "LIDAR-E2E.json"
 const DEFAULT_RESULT_LABEL := "LIDAR_SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/lidar_scenario.gd"
 
-## Frame budget for the scanner's own slice. The plan's figure, measured during
-## discovery at about 1.14 ms per slice; 2.0 ms leaves room for a slower
-## machine without letting a whole-revolution-per-frame regression through.
+## Frame budget for the scanner's own slice. Measured for the camera cone at
+## 1.1 to 1.4 ms per slice (test record 26); 2.0 ms leaves room for a slower
+## machine without letting a whole-scan-per-frame regression through.
 const MAX_SLICE_MILLISECONDS := 2.0
 
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
@@ -39,6 +42,15 @@ var _checks := 0
 
 
 func _initialize() -> void:
+	var refused := _evidence_name_problem(_requested_evidence_name())
+	if refused != "":
+		# Nothing is written: the default name is this phase's own verdict, and
+		# falling back to it would replace that verdict with a borrowed run's.
+		printerr("FAIL: ", refused)
+		print("%s_RESULT=FAIL checks=0 failures=1" % DEFAULT_RESULT_LABEL)
+		quit(2)
+		return
+
 	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	root.add_child(main)
 	await process_frame
@@ -72,16 +84,16 @@ func _initialize() -> void:
 		RenderingServer.get_video_adapter_name() != "",
 		"adapter: %s" % RenderingServer.get_video_adapter_name())
 
-	await _one_revolution_costs_no_frame_too_much(sensor)
+	await _one_scan_costs_no_frame_too_much(sensor)
 	await _the_boxes_and_the_list_agree(sensor, overlay, panel)
 	_the_hud_panels_do_not_overlap(main)
 
 	_finish()
 
 
-## The slice budget, measured frame by frame through a whole revolution.
-func _one_revolution_costs_no_frame_too_much(sensor: Node) -> void:
-	sensor.call("request_revolution")
+## The slice budget, measured frame by frame through a whole scan.
+func _one_scan_costs_no_frame_too_much(sensor: Node) -> void:
+	sensor.call("request_scan")
 	var slices: Array[float] = []
 	var rays: Array[int] = []
 	var frames := 0
@@ -100,18 +112,16 @@ func _one_revolution_costs_no_frame_too_much(sensor: Node) -> void:
 		total_rays += count
 	_evidence["slice_milliseconds"] = slices
 	_evidence["worst_slice_milliseconds"] = worst
-	_evidence["slices_per_revolution"] = slices.size()
-	_evidence["rays_per_revolution"] = total_rays
+	_evidence["slices_per_scan"] = slices.size()
+	_evidence["rays_per_scan"] = total_rays
 	_evidence["frame_budget_milliseconds"] = MAX_SLICE_MILLISECONDS
 
-	_check("a_revolution_is_spread_over_several_frames", slices.size() >= 2,
+	_check("a_scan_is_spread_over_several_frames", slices.size() >= 2,
 		"%d slices in %d frames" % [slices.size(), frames])
-	_check("a_revolution_still_casts_every_beam",
-		total_rays == int(sensor.channels) * int(sensor.azimuth_steps),
-		"%d rays for %d x %d" % [
-			total_rays, int(sensor.channels), int(sensor.azimuth_steps)
-		])
-	_check("no_single_frame_pays_for_the_whole_revolution",
+	_check("a_scan_still_casts_every_ray",
+		total_rays == int(sensor.columns) * int(sensor.rows),
+		"%d rays for %d x %d" % [total_rays, int(sensor.columns), int(sensor.rows)])
+	_check("no_single_frame_pays_for_the_whole_scan",
 		worst <= MAX_SLICE_MILLISECONDS,
 		"worst slice %.3f ms against a %.1f ms budget" % [worst, MAX_SLICE_MILLISECONDS])
 
@@ -239,6 +249,15 @@ func _requested_scenario_id() -> String:
 	if _requested_evidence_name() != DEFAULT_EVIDENCE_NAME:
 		return _requested_evidence_name().get_basename()
 	return DEFAULT_EVIDENCE_NAME.get_basename()
+
+
+## Why a requested evidence name is refused, or "" when it is a plain file name.
+func _evidence_name_problem(name: String) -> String:
+	if name.is_empty():
+		return "--evidence-name is empty"
+	if name.contains("/") or name.contains("\\") or name.contains(".."):
+		return "--evidence-name %s is a path, not a file name; refused" % name
+	return ""
 
 
 func _actual_command() -> String:

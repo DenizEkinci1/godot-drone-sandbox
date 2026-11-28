@@ -110,4 +110,5 @@ fov = 72.0
 
 [node name="LidarSensor" type="Node3D" parent="." groups=["lidar_sensor"]]
 script = ExtResource("3_lidar")
+fpv_rig_path = NodePath("../VisualPivot/FpvRig")
 
