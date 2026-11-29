@@ -64,6 +64,19 @@ const MAX_SHARED_OPPOSITE := 0.5
 
 ## Kriter 10.
 const GROUND_RECALL_TARGET := 95.0
+## Kriter 13: real objects' points removed as ground, at most this share.
+const MAX_FALSE_GROUND_REMOVAL := 2.0
+
+## Kriter 14: of the rows the panel shows, at least this many are distinct
+## objects - or every row, when it shows fewer.
+const MIN_DISTINCT_ROWS := 7
+
+## Kriter 15: a car standing clear of other bodies gets a cluster at least this
+## pure, at each of these distances.
+const MIN_CAR_PURITY := 0.8
+const CAR_DISTANCES: Array[float] = [10.0, 15.0, 20.0, 30.0]
+## Height above the car the drone looks from, as in the measurement (record 31).
+const CAR_VIEW_HEIGHT := 6.0
 
 ## How far the sensor's cloud may sit from the gate's own grid. The drone is
 ## parked with no gravity and no velocity, so the two casts are the same rays.
@@ -95,6 +108,8 @@ func _initialize() -> void:
 	await _a_queued_request_cannot_pile_up(main)
 	await _the_grid_sits_at_cell_centres(main)
 	await _the_ground_is_removed_point_by_point(main)
+	await _the_panel_lists_distinct_objects_nearest_first(main)
+	await _a_car_standing_clear_gets_its_own_cluster(main)
 	await _clusters_are_extended_things_with_no_labels(main)
 	await _an_empty_cloud_detects_nothing()
 	await _a_cloud_with_no_floor_keeps_every_point()
@@ -344,13 +359,15 @@ func _the_grid_sits_at_cell_centres(main: Node) -> void:
 ## A count is not enough: removing every point would pass a count. So each
 ## point's label is known (from the gate's grid, proven equal to the sensor's),
 ## and the measure is which ground points went - recall - and which non-ground
-## points went with them - false removal, recorded here and bounded by its own
-## criterion.
+## points went with them - false removal (Kriter 13). The helipad lying on the
+## ground is checked by itself: the first band, 0.60 m, removed it as ground.
 func _the_ground_is_removed_point_by_point(main: Node) -> void:
 	await _settled_sensor(main)
 	var truth := _labelled_cone(main)
 	var points: PackedVector3Array = truth["points"]
 	var is_ground: Array[bool] = truth["ground"]
+	var owners: Array[int] = truth["owners"]
+	var ground_pad := main.get_node("Helipad")
 	var detector = DetectorScript.new()
 	var standing: PackedVector3Array = detector.remove_ground(points)
 
@@ -367,6 +384,9 @@ func _the_ground_is_removed_point_by_point(main: Node) -> void:
 	var ground_removed := 0
 	var other_total := 0
 	var other_removed := 0
+	var pad_deck := 0
+	var pad_deck_removed := 0
+	var pad_rim_removed := 0
 	for index in range(points.size()):
 		var point := points[index]
 		var removed := true
@@ -381,16 +401,39 @@ func _the_ground_is_removed_point_by_point(main: Node) -> void:
 			other_total += 1
 			if removed:
 				other_removed += 1
+			if _belongs_to(owners[index], ground_pad):
+				if point.y > float(detector.ground_band_metres):
+					pad_deck += 1
+					if removed:
+						pad_deck_removed += 1
+				elif removed:
+					pad_rim_removed += 1
 	var recall := 100.0 * float(ground_removed) / float(maxi(1, ground_total))
 	var false_removal := 100.0 * float(other_removed) / float(maxi(1, other_total))
 	_check("nearly_every_ground_point_is_removed", recall >= GROUND_RECALL_TARGET,
 		"%d of %d ground points -> %.1f%% (target %.0f%%)" % [
 			ground_removed, ground_total, recall, GROUND_RECALL_TARGET,
 		])
-	# Recorded, not bounded here: Kriter 13 bounds it once the band is narrowed.
-	print("  NOTE ground_false_removal %d of %d non-ground points -> %.1f%%" % [
-		other_removed, other_total, false_removal,
-	])
+	_check("few_real_object_points_are_removed_as_ground",
+		false_removal <= MAX_FALSE_GROUND_REMOVAL,
+		"%d of %d non-ground points -> %.1f%% (limit %.0f%%)" % [
+			other_removed, other_total, false_removal, MAX_FALSE_GROUND_REMOVAL,
+		])
+	# The pad's collider is 0.2 m tall, so its deck stands above the band and the
+	# lowest 0.15 m of its rim cannot be told from the ground by height. What
+	# must not happen is what 0.60 m did: the deck going as ground, and the pad
+	# vanishing from the result.
+	var clusters: Array = DetectorScript.new().detect(points, view_origin(main))
+	var owner_of := _owner_lookup(truth)
+	var pad_found := false
+	for cluster in clusters:
+		if _belongs_to(_majority_owner(cluster.points, owner_of), ground_pad):
+			pad_found = true
+	_check("the_helipad_on_the_ground_is_not_removed_as_ground",
+		pad_deck > 0 and pad_deck_removed == 0 and pad_found,
+		"deck: %d of %d points removed; rim points inside the band removed: %d; still an object: %s" % [
+			pad_deck_removed, pad_deck, pad_rim_removed, str(pad_found),
+		])
 	_check("the_removal_is_consistent_with_its_count",
 		ground_removed + other_removed == int(detector.get_last_ground_point_count()),
 		"%d + %d vs reported %d" % [
@@ -573,15 +616,27 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 		(panel.call("get_visible_lines") as Array).is_empty(),
 		"%d rows" % (panel.call("get_visible_lines") as Array).size())
 
-	sensor.call("request_scan")
-	var frames := 0
-	while frames < 90 and (overlay.call("get_clusters") as Array).is_empty():
-		await physics_frame
-		frames += 1
+	await _scan_and_detect(sensor, overlay)
 	var clusters: Array = overlay.call("get_clusters")
 	var lines: Array = panel.call("get_visible_lines")
 	_check("the_panel_lists_what_was_found", lines.size() >= 3,
 		"%d rows for %d clusters" % [lines.size(), clusters.size()])
+	_check("detection_runs_off_the_main_thread",
+		bool(overlay.call("get_last_detect_off_main_thread")),
+		"off main thread = %s" % str(overlay.call("get_last_detect_off_main_thread")))
+
+	# Distances are measured from the lens the rays left, not from the sensor
+	# node at the hull centre half a metre behind it (review finding LIDAR-06).
+	var lens: Vector3 = sensor.call("get_last_scan_origin")
+	var hull: Vector3 = (sensor as Node3D).global_transform.origin
+	var misplaced := 0
+	for cluster in clusters:
+		if not is_equal_approx(float(cluster.distance), lens.distance_to(cluster.centre)):
+			misplaced += 1
+	_check("distances_are_measured_from_the_lens", misplaced == 0 and lens.distance_to(hull) > 0.3,
+		"%d of %d clusters measured elsewhere; lens is %.2f m from the sensor node" % [
+			misplaced, clusters.size(), lens.distance_to(hull),
+		])
 
 	# The boxes are drawn from the same clusters: twelve edges, two vertices
 	# each, so 24 vertices per cluster and nothing left over.
@@ -607,6 +662,161 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 				named.append(str(line))
 				break
 	_check("no_row_names_an_object", named.is_empty(), "rows naming things: %s" % str(named))
+
+
+## Kriter 14: the panel lists the nearest object first, and its rows are
+## distinct objects - measured against which object each row's points came
+## from, at the four reference headings.
+##
+## Ownership is by MEMBERSHIP: the object most of a cluster's own points belong
+## to. A box-containment test was tried first and misread the scene - neighbour
+## boxes overlap, and a car seen side-on is a thin slice whose box does not
+## contain its own centre (record 30).
+func _the_panel_lists_distinct_objects_nearest_first(main: Node) -> void:
+	var overlay := main.get_node("LidarOverlay")
+	var panel := main.get_node("HUD/LidarPanel")
+	var summary: Array[String] = []
+	var distinct_ok := true
+	var non_building_ok := true
+	var nearest_first := true
+	for heading in HEADINGS:
+		var sensor := await _settled_sensor(main, heading)
+		var cloud := await _scan_and_detect(sensor, overlay)
+		var truth := _labelled_cone(main)
+		if not _same_points(cloud, truth["points"]):
+			distinct_ok = false
+			summary.append("%d: labels do not match the cloud" % int(heading))
+			continue
+		var owner_of := _owner_lookup(truth, cloud)
+		var clusters: Array = overlay.call("get_clusters")
+		var lines: Array = panel.call("get_visible_lines")
+		var shown := mini(lines.size(), clusters.size())
+		var owners := {}
+		var non_building := 0
+		var previous := -1.0
+		for index in range(shown):
+			var cluster = clusters[index]
+			var owner := _majority_owner(cluster.points, owner_of)
+			owners[owner] = true
+			var owner_node := instance_from_id(owner) as Node
+			if owner_node != null and not str(owner_node.name).begins_with("Building"):
+				non_building += 1
+			if float(cluster.distance) < previous:
+				nearest_first = false
+			previous = float(cluster.distance)
+		if owners.size() < mini(MIN_DISTINCT_ROWS, shown):
+			distinct_ok = false
+		if non_building < 1:
+			non_building_ok = false
+		summary.append("%d: %d rows, %d distinct, %d not buildings" % [
+			int(heading), shown, owners.size(), non_building,
+		])
+	await _settled_sensor(main)
+	_check("the_panel_lists_the_nearest_object_first", nearest_first, str(summary))
+	_check("the_panel_rows_are_distinct_objects", distinct_ok,
+		"at least %d distinct, or every row when fewer are shown | %s" % [
+			MIN_DISTINCT_ROWS, str(summary),
+		])
+	_check("every_heading_lists_something_that_is_not_a_building", non_building_ok,
+		str(summary))
+
+
+## Kriter 15: a car standing clear of every other body gets a cluster of its
+## own at 10, 15, 20 and 30 m, at least 80% pure by membership.
+##
+## "Clear" is decided from geometry, not from a list of names: a car whose
+## bounding box is separated from every other body's by at least two voxel
+## edges along some axis. Two points can only be voxel neighbours if they are
+## less than two edges apart on EVERY axis, so a gap that wide cannot be
+## bridged directly. A car closer than that to a wall may merge with it - the
+## known limit of distance-based clustering - and is recorded, not failed.
+func _a_car_standing_clear_gets_its_own_cluster(main: Node) -> void:
+	var drone := main.get_node("Drone") as Node3D
+	var edge: float = DetectorScript.new().cluster_voxel_metres
+	var bodies := _body_boxes(main)
+	var cars: Array[Node3D] = []
+	var clear := {}
+	var clearances: Array[String] = []
+	for car in main.get_node("Cars").get_children():
+		var gap := INF
+		var nearest := ""
+		for body in bodies:
+			if body == car:
+				continue
+			var separation := _box_separation(bodies[car], bodies[body])
+			if separation < gap:
+				gap = separation
+				nearest = str(body.name)
+		clearances.append("%s %.1f m from %s" % [car.name, gap, nearest])
+		cars.append(car as Node3D)
+		clear[car] = gap >= 2.0 * edge
+	print("  NOTE car clearances (clear at %.1f m or more): %s" % [2.0 * edge, str(clearances)])
+	var clear_count := 0
+	for car in cars:
+		if clear[car]:
+			clear_count += 1
+	_check("enough_cars_stand_clear_to_measure", clear_count >= 2,
+		"%d cars clear of other bodies" % clear_count)
+
+	var passed := 0
+	var total := 0
+	var misses: Array[String] = []
+	var recorded: Array[String] = []
+	for car in cars:
+		for distance in CAR_DISTANCES:
+			var target := car.global_position
+			var position := target + Vector3(distance, CAR_VIEW_HEIGHT, 0.0)
+			var facing := target - position
+			drone.global_position = position
+			drone.rotation = Vector3(0.0, atan2(-facing.x, -facing.z), 0.0)
+			drone.velocity = Vector3.ZERO
+			await physics_frame
+			await physics_frame
+			var sensor := drone.get_node("LidarSensor")
+			var captured := await _one_scan(sensor, 60)
+			if clear[car]:
+				total += 1
+			if captured.is_empty():
+				misses.append("%s %.0f m: no scan" % [car.name, distance])
+				continue
+			var truth := _labelled_cone(main)
+			if not _same_points(captured[0], truth["points"]):
+				misses.append("%s %.0f m: labels do not match the cloud" % [car.name, distance])
+				continue
+			var owner_of := _owner_lookup(truth, captured[0])
+			var clusters: Array = DetectorScript.new().detect(
+				captured[0], sensor.call("get_last_scan_origin")
+			)
+			var car_id := car.get_instance_id()
+			var best_hits := 0
+			var best_size := 0
+			for cluster in clusters:
+				var hits := 0
+				for point in cluster.points:
+					if int(owner_of.get(point, 0)) == car_id:
+						hits += 1
+				if hits > best_hits:
+					best_hits = hits
+					best_size = int(cluster.point_count)
+			var purity := float(best_hits) / float(maxi(1, best_size))
+			var own := best_hits > 0 and purity >= MIN_CAR_PURITY
+			var line := "%s %.0f m: %d car points in a %d-point cluster (%.0f%%)" % [
+				car.name, distance, best_hits, best_size, purity * 100.0,
+			]
+			if not clear[car]:
+				# Near another body: the known limit. Recorded, not failed.
+				recorded.append(line + (" own" if own else " merged"))
+				continue
+			if own:
+				passed += 1
+			else:
+				misses.append(line)
+	await _settled_sensor(main)
+	print("  NOTE cars near another body (known limit): %s" % str(recorded))
+	_check("a_car_standing_clear_gets_its_own_cluster", total > 0 and passed == total,
+		"%d of %d cases at least %.0f%% pure; misses %s" % [
+			passed, total, MIN_CAR_PURITY * 100.0, str(misses),
+		])
 
 
 # --- helpers
@@ -687,6 +897,7 @@ func _labelled_cone(main: Node) -> Dictionary:
 
 	var points := PackedVector3Array()
 	var ground: Array[bool] = []
+	var owners: Array[int] = []
 	var objects := {}
 	for column in range(columns):
 		var x := (float(column) + 0.5) / float(columns) * 2.0 - 1.0
@@ -704,9 +915,11 @@ func _labelled_cone(main: Node) -> Dictionary:
 			var collider = hit.get("collider")
 			var on_ground: bool = collider == ground_body
 			ground.append(on_ground)
+			var id := 0 if collider == null else (collider as Object).get_instance_id()
+			owners.append(id)
 			if not on_ground and collider != null:
-				objects[(collider as Object).get_instance_id()] = true
-	return {"points": points, "ground": ground, "objects": objects}
+				objects[id] = true
+	return {"points": points, "ground": ground, "owners": owners, "objects": objects}
 
 
 ## How many points lie outside the cone of the given view and field.
@@ -754,6 +967,97 @@ func _shared_share(a: Dictionary, b: Dictionary) -> float:
 		if larger.has(key):
 			shared += 1
 	return float(shared) / float(smaller.size())
+
+
+## A scan, then wait until the overlay's worker has detected it. Returns the
+## scan's cloud - the one the overlay was handed.
+func _scan_and_detect(sensor: Node, overlay: Node) -> PackedVector3Array:
+	var before := int(overlay.call("get_detection_count"))
+	var captured := await _one_scan(sensor, 60)
+	var frames := 0
+	while frames < 120 and (int(overlay.call("get_detection_count")) <= before
+			or bool(overlay.call("is_detecting"))):
+		await physics_frame
+		frames += 1
+	return captured[0] if not captured.is_empty() else PackedVector3Array()
+
+
+## Where the camera is looking from right now.
+func view_origin(main: Node) -> Vector3:
+	var rig := main.get_node("Drone/VisualPivot/FpvRig")
+	return (rig.call("get_view_transform") as Transform3D).origin
+
+
+## Point -> owning collider id, from the gate's labelled grid.
+##
+## Keyed by the SENSOR's points when a cloud is given, matched by index. The
+## two casts are the same rays in the same order, but not bit-identical - they
+## differ by up to about 2e-5 m - so looking a sensor point up by the gate's
+## coordinates would silently lose its owner. Callers prove the two clouds
+## correspond (_same_points) before relying on this.
+func _owner_lookup(truth: Dictionary, cloud: PackedVector3Array = PackedVector3Array()) -> Dictionary:
+	var points: PackedVector3Array = truth["points"]
+	var owners: Array[int] = truth["owners"]
+	var keys := cloud if cloud.size() == points.size() else points
+	var lookup := {}
+	for index in range(keys.size()):
+		lookup[keys[index]] = owners[index]
+	return lookup
+
+
+## The object most of these points belong to.
+func _majority_owner(points: PackedVector3Array, owner_of: Dictionary) -> int:
+	var counts := {}
+	for point in points:
+		var owner := int(owner_of.get(point, 0))
+		counts[owner] = int(counts.get(owner, 0)) + 1
+	var best := 0
+	var best_count := -1
+	for owner in counts:
+		if int(counts[owner]) > best_count:
+			best_count = int(counts[owner])
+			best = int(owner)
+	return best
+
+
+## Whether the collider with this id is the node or inside it.
+func _belongs_to(collider_id: int, node: Node) -> bool:
+	var collider := instance_from_id(collider_id) as Node
+	return collider != null and (collider == node or node.is_ancestor_of(collider))
+
+
+## World-space box of every static body except the ground, from its shapes.
+func _body_boxes(main: Node) -> Dictionary:
+	var ground := main.get_node("Ground")
+	var boxes := {}
+	var pending: Array[Node] = [main]
+	while not pending.is_empty():
+		var node: Node = pending.pop_back()
+		pending.append_array(node.get_children())
+		if not (node is StaticBody3D) or node == ground:
+			continue
+		var box := AABB()
+		var has_box := false
+		for child in node.get_children():
+			if not (child is CollisionShape3D) or (child as CollisionShape3D).shape == null:
+				continue
+			var shape := child as CollisionShape3D
+			var local := shape.shape.get_debug_mesh().get_aabb()
+			var world := shape.global_transform * local
+			box = world if not has_box else box.merge(world)
+			has_box = true
+		if has_box:
+			boxes[node] = box
+	return boxes
+
+
+## The largest separation between two boxes along any one axis; zero or less
+## when they touch or overlap.
+func _box_separation(a: AABB, b: AABB) -> float:
+	var gap := -INF
+	for axis in range(3):
+		gap = maxf(gap, maxf(a.position[axis] - b.end[axis], b.position[axis] - a.end[axis]))
+	return gap
 
 
 func _check(name: String, passed: bool, detail: String) -> void:

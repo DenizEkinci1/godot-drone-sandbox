@@ -36,24 +36,36 @@ class Cluster extends RefCounted:
 	var distance: float
 	## How many returns formed it. A caller sorting by confidence sorts by this.
 	var point_count: int
+	## The returns themselves, in world space. Kept so a gate can say which
+	## object each of them came from and so measure whether a cluster is ONE
+	## thing; a box alone cannot answer that, since boxes of neighbouring
+	## objects overlap.
+	var points: PackedVector3Array
 
 	func _init(
-		centre_in: Vector3, size_in: Vector3, distance_in: float, point_count_in: int
+		centre_in: Vector3, size_in: Vector3, distance_in: float,
+		points_in: PackedVector3Array
 	) -> void:
 		centre = centre_in
 		size = size_in
 		distance = distance_in
-		point_count = point_count_in
+		points = points_in
+		point_count = points_in.size()
 
 	## The box, for a consumer that draws it.
 	func to_aabb() -> AABB:
 		return AABB(centre - size * 0.5, size)
 
 
-## Thickness of the band removed around the estimated ground plane. Wide enough
-## to take a plane that the sensor samples at slightly different heights across
-## a scan, narrow enough to leave a kerb standing.
-var ground_band_metres: float = 0.60
+## Half-thickness of the band removed around the estimated ground plane.
+##
+## The ground is a WorldBoundaryShape3D and every ground return measured lands
+## at exactly y = 0.0000, so the band has no sensor spread to absorb; it only
+## has to swallow float noise. 0.15 m removes 100% of the ground points and
+## 0.6% of the rest (test record 28). The first value, 0.60 m, removed no more
+## ground but took 13.2% of the real objects' points with it - and erased the
+## helipad that lies on the ground, whose deck stands above this band.
+var ground_band_metres: float = 0.15
 
 ## Which height in the sorted cloud is taken as the ground candidate. The fifth
 ## percentile rather than the minimum, so one stray low return cannot drag the
@@ -65,15 +77,27 @@ var ground_percentile: float = 0.05
 ## lowest few points and call them a floor.
 var ground_min_share: float = 0.10
 
-## Edge of the voxel that decides whether two points are neighbours. At 1.5 m a
-## building face stays one cluster while a car and the tree beside it do not
-## merge.
-var cluster_voxel_metres: float = 1.50
+## Edge of the voxel that decides whether two points are neighbours.
+##
+## 2.0 m, measured against ground truth (records 27 and 36). At 1.5 m the rays'
+## spacing on a far building face left gaps wider than a voxel, the face split
+## into strips, and one building filled the panel five times over. 2.0 halves
+## that splitting and represents the most bodies; 3.0 ends it but swallows
+## small objects into their neighbours. The cost of 2.0 is a known limit: a
+## car parked within about 2-3.5 m of a wall joins that wall's cluster (Car2
+## and Car4 in this scene), while a car standing clear of anything gets its own
+## cluster at 10, 15, 20 and 30 m (record 31).
+var cluster_voxel_metres: float = 2.0
 
-## Groups smaller than this are noise, not objects.
-var min_cluster_points: int = 8
+## Groups smaller than this are dropped. 4, not more: the simulated sensor has
+## no noise, so four returns are real geometry, and a small object far away
+## only ever receives a handful of rays.
+var min_cluster_points: int = 4
 
-## Reported largest-first by point count, capped so a panel has a bound.
+## Reported NEAREST first, and capped so a panel has a bound. Nearest first
+## because the nearest object is the one a pilot has to act on; ordering by
+## point count put whichever building filled the view at the top, several
+## times, and pushed small near objects off the list.
 var max_clusters: int = 16
 
 var _last_ground_points: int = 0
@@ -99,9 +123,11 @@ func get_last_ground_found() -> bool:
 
 ## Group a cloud into objects, as seen from sensor_origin.
 ##
-## sensor_origin is used for the reported distance and for nothing else: it
-## does not filter, weight or order the points, so a wrong origin cannot change
-## which objects are found.
+## sensor_origin is where distances are measured from: each cluster's
+## reported distance, and so the nearest-first order and which clusters survive
+## the max_clusters cap. It does not filter or weight the points, so it cannot
+## change how the cloud is grouped - only how the groups are ranked. Pass the
+## point the rays were actually cast from (LidarSensor.get_last_scan_origin()).
 func detect(points: PackedVector3Array, sensor_origin: Vector3) -> Array[Cluster]:
 	var result: Array[Cluster] = []
 	var standing := remove_ground(points)
@@ -209,12 +235,16 @@ func _cluster(points: PackedVector3Array, sensor_origin: Vector3) -> Array[Clust
 			low = Vector3(minf(low.x, point.x), minf(low.y, point.y), minf(low.z, point.z))
 			high = Vector3(maxf(high.x, point.x), maxf(high.y, point.y), maxf(high.z, point.z))
 		var centre := (low + high) * 0.5
+		var member_points := PackedVector3Array()
+		member_points.resize(members.size())
+		for slot in range(members.size()):
+			member_points[slot] = points[members[slot]]
 		clusters.append(Cluster.new(
-			centre, high - low, sensor_origin.distance_to(centre), members.size()
+			centre, high - low, sensor_origin.distance_to(centre), member_points
 		))
 
 	clusters.sort_custom(func(a: Cluster, b: Cluster) -> bool:
-		return a.point_count > b.point_count
+		return a.distance < b.distance
 	)
 	if clusters.size() > max_clusters:
 		clusters.resize(max_clusters)

@@ -218,6 +218,42 @@ func _every_declared_key_is_actually_read_failures() -> Array[String]:
 			("HelipadDetectionClient numbers pads up to %d but the project declares %d "
 			+ "select_target actions") % [client_cap, declared]
 		)
+	failures.append_array(_lidar_scan_is_read_failures())
+	return failures
+
+
+## lidar_scan is declared, so something in the shipped scene must read it and
+## drive a sensor with it. Without this, deleting HUD/LidarScanInput from
+## main.tscn would leave a declared key that does nothing and this check
+## passing (review finding LIDAR-05).
+func _lidar_scan_is_read_failures() -> Array[String]:
+	var failures: Array[String] = []
+	var input_script := load("res://scripts/lidar_scan_input.gd") as Script
+	var sensor_script := load("res://scripts/lidar_sensor.gd") as Script
+	if not input_script.source_code.contains("\"lidar_scan\""):
+		failures.append("lidar_scan_input.gd does not read the lidar_scan action")
+	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var readers: Array[Node] = []
+	var pending: Array[Node] = [main]
+	while not pending.is_empty():
+		var node: Node = pending.pop_back()
+		if node.get_script() == input_script:
+			readers.append(node)
+		pending.append_array(node.get_children())
+	if readers.size() != 1:
+		failures.append(
+			"main.tscn has %d LidarScanInput nodes; exactly one must read lidar_scan"
+			% readers.size()
+		)
+	for reader in readers:
+		var path: NodePath = reader.get("sensor_path")
+		var sensor := reader.get_node_or_null(path)
+		if sensor == null or sensor.get_script() != sensor_script:
+			failures.append(
+				"%s reads lidar_scan but its sensor_path %s is not a LidarSensor"
+				% [str(main.get_path_to(reader)), str(path)]
+			)
+	main.free()
 	return failures
 
 

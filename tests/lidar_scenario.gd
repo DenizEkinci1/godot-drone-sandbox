@@ -11,9 +11,18 @@ extends SceneTree
 ##     bottom-anchored controls - the control hint measures at (20, 20) instead
 ##     of (20, 676) and every panel hides itself for lack of room. Asserting
 ##     "the panels do not overlap" there measures the viewport, not the layout.
+##     The layout is checked at several window heights, not only the one it was
+##     designed at: the window is resizable, and the first version overlapped
+##     the hint between 656 and 700 px (review finding LIDAR-03).
 ##   * The per-frame cost. The scanner spreads a scan over several frames
-##     precisely so no single frame pays for all 6144 rays, and that only
-##     means something against a frame the renderer is actually drawing.
+##     precisely so no single frame pays for all 6144 rays, and detection runs
+##     on a worker so the frame a scan ends in does not pay for it either. That
+##     only means something against a frame the renderer is actually drawing.
+##
+## Costs are sampled on PHYSICS frames, where the sensor scans and the overlay
+## collects detections, and each cost carries the physics frame it was paid in.
+## Sampling on render frames tied the counts to the display rate: a 120 Hz
+## screen would have read each slice twice (review finding LIDAR-10).
 ##
 ## Writes machine-readable proof to test-output/LIDAR-E2E.json. The name
 ## is this phase's own; the flag below exists so a later contract borrowing
@@ -33,6 +42,30 @@ const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/lid
 ## 1.1 to 1.4 ms per slice (test record 26); 2.0 ms leaves room for a slower
 ## machine without letting a whole-scan-per-frame regression through.
 const MAX_SLICE_MILLISECONDS := 2.0
+
+## Kriter 12: the worst main-thread frame the LiDAR causes while the key is
+## held. Measured 2.7-4.6 ms with detection on a worker and 7.1-9.1 ms with it
+## in the frame (records 32-35), so the budget passes the one and fails the
+## other on every run, while the mean - which swings +/-30% from run to run on
+## this machine - is recorded rather than bounded.
+const MAX_LIDAR_FRAME_MILLISECONDS := 6.0
+## Scans the held-key measurement covers, after a warm-up.
+const MEASURED_SCANS := 30
+const WARMUP_SCANS := 2
+## A physics frame arriving later than this many periods after the last is
+## counted as missed. Recorded, with the same count measured idle first: the
+## idle run misses frames too on this machine (record 35), so a missed frame is
+## not by itself the LiDAR's.
+const MISSED_FRAME_FACTOR := 1.5
+
+## Window heights the layout is checked at, spanning the band the first
+## version overlapped in (656-700) and the threshold the panel now shows from
+## (708 = 496 + 160 + 44 for the hint + 8 px gap). All even: on a 2x (Retina)
+## display a window is sized in points, so an odd pixel height is unreachable
+## - asked for 707, the window measured 706.
+const WINDOW_HEIGHTS: Array[int] = [720, 708, 706, 700, 690, 680, 660, 656, 640]
+const DESIGN_HEIGHT := 720
+const PANEL_SHOWS_FROM_HEIGHT := 708
 
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 
@@ -78,7 +111,7 @@ func _initialize() -> void:
 	var window := get_root().size
 	_evidence["window"] = {"x": window.x, "y": window.y}
 	_check("the_window_is_the_configured_size",
-		window.x == 1280 and window.y == 720,
+		window.x == 1280 and window.y == DESIGN_HEIGHT,
 		"%dx%d" % [window.x, window.y])
 	_check("a_rendering_device_exists",
 		RenderingServer.get_video_adapter_name() != "",
@@ -87,40 +120,51 @@ func _initialize() -> void:
 	await _one_scan_costs_no_frame_too_much(sensor)
 	await _the_boxes_and_the_list_agree(sensor, overlay, panel)
 	_the_hud_panels_do_not_overlap(main)
+	if overlay != null:
+		await _holding_the_key_stays_within_the_frame_budget(main, sensor, overlay)
+	await _the_panel_clears_the_hint_at_every_height(main)
 
 	_finish()
 
 
 ## The slice budget, measured frame by frame through a whole scan.
 func _one_scan_costs_no_frame_too_much(sensor: Node) -> void:
+	var before := int(sensor.call("get_completed_scans"))
 	sensor.call("request_scan")
-	var slices: Array[float] = []
-	var rays: Array[int] = []
+	var slices := {}
 	var frames := 0
-	while frames < 90 and bool(sensor.call("is_scanning")):
-		await process_frame
+	while frames < 90 and int(sensor.call("get_completed_scans")) == before:
+		await physics_frame
 		frames += 1
-		var cost: Dictionary = sensor.call("get_last_slice_cost")
-		if int(cost["rays"]) > 0:
-			slices.append(float(cost["microseconds"]) / 1000.0)
-			rays.append(int(cost["rays"]))
+		_collect_slice(sensor, slices)
 	var worst := 0.0
 	var total_rays := 0
-	for value in slices:
-		worst = maxf(worst, value)
-	for count in rays:
-		total_rays += count
-	_evidence["slice_milliseconds"] = slices
+	var milliseconds: Array[float] = []
+	for frame in slices:
+		var cost: Dictionary = slices[frame]
+		worst = maxf(worst, float(cost["microseconds"]) / 1000.0)
+		milliseconds.append(float(cost["microseconds"]) / 1000.0)
+		total_rays += int(cost["rays"])
+	var expected: int = int(sensor.columns) * int(sensor.rows)
+	_evidence["slice_milliseconds"] = milliseconds
 	_evidence["worst_slice_milliseconds"] = worst
 	_evidence["slices_per_scan"] = slices.size()
-	_evidence["rays_per_scan"] = total_rays
+	_evidence["rays_per_scan"] = int(sensor.call("get_last_ray_count"))
 	_evidence["frame_budget_milliseconds"] = MAX_SLICE_MILLISECONDS
 
-	_check("a_scan_is_spread_over_several_frames", slices.size() >= 2,
-		"%d slices in %d frames" % [slices.size(), frames])
+	_check("a_scan_is_spread_over_its_frames",
+		slices.size() == int(sensor.scan_frames),
+		"%d slices for scan_frames = %d, in %d physics frames" % [
+			slices.size(), int(sensor.scan_frames), frames,
+		])
+	# The sensor's own count, and the sum of what was sampled: equal only if
+	# every slice was read exactly once.
 	_check("a_scan_still_casts_every_ray",
-		total_rays == int(sensor.columns) * int(sensor.rows),
-		"%d rays for %d x %d" % [total_rays, int(sensor.columns), int(sensor.rows)])
+		int(sensor.call("get_last_ray_count")) == expected and total_rays == expected,
+		"sensor %d, sampled %d, for %d x %d" % [
+			int(sensor.call("get_last_ray_count")), total_rays,
+			int(sensor.columns), int(sensor.rows),
+		])
 	_check("no_single_frame_pays_for_the_whole_scan",
 		worst <= MAX_SLICE_MILLISECONDS,
 		"worst slice %.3f ms against a %.1f ms budget" % [worst, MAX_SLICE_MILLISECONDS])
@@ -133,17 +177,21 @@ func _the_boxes_and_the_list_agree(sensor: Node, overlay: Node, panel: Node) -> 
 	if overlay == null or panel == null:
 		return
 	var frames := 0
-	while frames < 90 and (overlay.call("get_clusters") as Array).is_empty():
-		await process_frame
+	while frames < 120 and (
+		(overlay.call("get_clusters") as Array).is_empty() or bool(overlay.call("is_detecting"))
+	):
+		await physics_frame
 		frames += 1
 	var clusters: Array = overlay.call("get_clusters")
 	var lines: Array = panel.call("get_visible_lines")
 	_evidence["clusters"] = clusters.size()
 	_evidence["panel_rows"] = lines.size()
+	_evidence["panel_lines"] = lines
 	_evidence["cloud_points"] = int(overlay.call("get_last_cloud_size"))
 	_evidence["ground_height"] = float(overlay.call("get_ground_height"))
 	_evidence["ground_points_removed"] = int(overlay.call("get_ground_point_count"))
 	_evidence["detect_microseconds"] = int(overlay.call("get_last_detect_usec"))
+	_evidence["detect_off_main_thread"] = bool(overlay.call("get_last_detect_off_main_thread"))
 
 	_check("objects_are_found_in_the_shipped_scene", clusters.size() >= 3,
 		"%d clusters from %d points" % [clusters.size(), int(overlay.call("get_last_cloud_size"))])
@@ -166,24 +214,8 @@ func _the_boxes_and_the_list_agree(sensor: Node, overlay: Node, panel: Node) -> 
 
 ## The layout measurement headless cannot make.
 func _the_hud_panels_do_not_overlap(main: Node) -> void:
-	var hud := main.get_node("HUD")
+	var rects := _hud_panel_rects(main)
 	var screen := Vector2(get_root().size)
-	var rects := {}
-	for child in hud.get_children():
-		if not (child is Control):
-			continue
-		var control := child as Control
-		if not control.visible:
-			continue
-		var rect := control.get_global_rect()
-		# Full-screen controls are drawing surfaces, not panels: the autopilot
-		# HUD and the detection overlay both cover the screen on purpose.
-		if rect.size.x <= 1.0 or rect.size.y <= 1.0:
-			continue
-		if rect.size.is_equal_approx(screen):
-			continue
-		rects[control.name] = rect
-
 	var listed := {}
 	for name in rects:
 		var rect: Rect2 = rects[name]
@@ -207,14 +239,7 @@ func _the_hud_panels_do_not_overlap(main: Node) -> void:
 
 	# What this phase is answerable for: the panel it added takes space nothing
 	# else was using.
-	var lidar_collisions: Array[String] = []
-	if rects.has("LidarPanel"):
-		var mine: Rect2 = rects["LidarPanel"]
-		for name in rects:
-			if name == "LidarPanel":
-				continue
-			if mine.intersects(rects[name], true):
-				lidar_collisions.append(str(name))
+	var lidar_collisions := _lidar_panel_collisions(rects)
 	_evidence["lidar_panel_collisions"] = lidar_collisions
 
 	_check("the_lidar_panel_is_on_screen", rects.has("LidarPanel"),
@@ -230,7 +255,272 @@ func _the_hud_panels_do_not_overlap(main: Node) -> void:
 			"panel %s inside %s" % [str(panel_rect), str(screen)])
 
 
+## Kriter 12: holding the key keeps the LiDAR's worst main-thread frame within
+## budget, with detection running off the main thread.
+##
+## Idle first, then held, through the real input path: the first mode measured
+## after the scene loads takes its start-up hitches (shader compilation,
+## probably), and the idle run absorbs them instead of the LiDAR. The LiDAR's
+## cost in a frame is its slice - including handing a finished cloud on - plus
+## collecting a finished detection, which includes the boxes and the panel
+## redrawing. Both report the physics frame they were paid in.
+func _holding_the_key_stays_within_the_frame_budget(
+	main: Node, sensor: Node, overlay: Node
+) -> void:
+	var input_node := main.get_node_or_null("HUD/LidarScanInput")
+	_check("the_scan_key_is_wired", input_node != null, str(input_node))
+	if input_node == null:
+		return
+	var frames_per_scan: int = int(sensor.scan_frames)
+	var period_ms := 1000.0 / float(Engine.physics_ticks_per_second)
+
+	# Idle: nothing scanning, nothing detecting.
+	while bool(sensor.call("is_scanning")) or bool(overlay.call("is_detecting")):
+		await physics_frame
+	var idle := await _measure_frames(sensor, overlay, MEASURED_SCANS * frames_per_scan, -1)
+
+	# Held: down through the real input path, until the hold engages.
+	var last_cloud: Array[PackedVector3Array] = []
+	var keep_last := func(points: PackedVector3Array) -> void:
+		last_cloud.clear()
+		last_cloud.append(points)
+	sensor.connect("scan_completed", keep_last)
+	_send_key(true)
+	var waited := 0
+	while waited < 120 and not bool(input_node.call("is_hold_engaged")):
+		await physics_frame
+		waited += 1
+	_check("holding_the_key_engages_continuous_scanning",
+		bool(input_node.call("is_hold_engaged")) and bool(sensor.call("is_continuous")),
+		"engaged after %d physics frames" % waited)
+	var warm := int(sensor.call("get_completed_scans")) + WARMUP_SCANS
+	while int(sensor.call("get_completed_scans")) < warm:
+		await physics_frame
+	var detections_before := int(overlay.call("get_detection_count"))
+	var replaced_before := int(overlay.call("get_replaced_cloud_count"))
+	var scans_before := int(sensor.call("get_completed_scans"))
+	var held := await _measure_frames(sensor, overlay, -1, scans_before + MEASURED_SCANS)
+	var detections := int(overlay.call("get_detection_count")) - detections_before
+	var replaced := int(overlay.call("get_replaced_cloud_count")) - replaced_before
+
+	_send_key(false)
+	var settle := 0
+	while settle < 120 and (
+		bool(sensor.call("is_scanning")) or bool(overlay.call("is_detecting"))
+	):
+		await physics_frame
+		settle += 1
+	sensor.disconnect("scan_completed", keep_last)
+
+	_evidence["hold"] = {
+		"physics_period_milliseconds": period_ms,
+		"idle": idle,
+		"held": held,
+		"scans_measured": MEASURED_SCANS,
+		"detections_landed": detections,
+		"clouds_replaced_while_busy": replaced,
+		"budget_milliseconds": MAX_LIDAR_FRAME_MILLISECONDS,
+	}
+	_check("the_worst_lidar_frame_while_holding_is_within_budget",
+		float(held["worst_lidar_milliseconds"]) <= MAX_LIDAR_FRAME_MILLISECONDS,
+		"worst %.3f ms, mean %.3f ms over %d frames (budget %.1f ms); missed frames %d held vs %d idle; costliest %s" % [
+			float(held["worst_lidar_milliseconds"]), float(held["mean_lidar_milliseconds"]),
+			int(held["frames"]), MAX_LIDAR_FRAME_MILLISECONDS,
+			int(held["missed_frames"]), int(idle["missed_frames"]),
+			str(held["costliest_frames"]),
+		])
+	_check("detection_ran_off_the_main_thread",
+		bool(overlay.call("get_last_detect_off_main_thread")),
+		"off main thread = %s" % str(overlay.call("get_last_detect_off_main_thread")))
+	# Every scan was detected, or replaced while a detection ran by a newer one
+	# that was; one may still be in flight at the moment counting stops.
+	_check("every_held_scan_is_detected_or_superseded",
+		detections + replaced >= MEASURED_SCANS - 1,
+		"%d detected + %d superseded of %d scans" % [detections, replaced, MEASURED_SCANS])
+	# What is left on screen describes the scan that finished last.
+	var final_size := -1 if last_cloud.is_empty() else last_cloud[0].size()
+	_check("the_boxes_left_on_screen_are_the_last_scans",
+		final_size >= 0 and int(overlay.call("get_last_cloud_size")) == final_size
+			and not bool(overlay.call("is_detecting")),
+		"last scan %d points, shown detection %d points" % [
+			final_size, int(overlay.call("get_last_cloud_size")),
+		])
+
+
+## Physics frames, each with the LiDAR's main-thread cost and the wall-clock
+## gap since the previous one. Stops after frame_count frames, or once the
+## sensor has completed until_scans scans.
+func _measure_frames(sensor: Node, overlay: Node, frame_count: int, until_scans: int) -> Dictionary:
+	var period_ms := 1000.0 / float(Engine.physics_ticks_per_second)
+	var costs := {}
+	var gaps: Array[float] = []
+	var last_wall := -1
+	var frames := 0
+	# Read after each physics_frame, which fires BEFORE that frame's nodes run:
+	# what is read is the previous frame's cost, so the check for stopping
+	# comes after the read, or the frame that completed the last scan would go
+	# unmeasured.
+	while frames < 2000:
+		await physics_frame
+		frames += 1
+		var now := Time.get_ticks_usec()
+		if last_wall >= 0:
+			gaps.append(float(now - last_wall) / 1000.0)
+		last_wall = now
+		var slice: Dictionary = sensor.call("get_last_slice_cost")
+		if int(slice["microseconds"]) > 0:
+			var frame := int(slice["frame"])
+			costs[frame] = _merge_cost(costs, frame, "s", int(slice["microseconds"]))
+		var reap: Dictionary = overlay.call("get_last_reap_cost")
+		if int(reap["microseconds"]) > 0:
+			var frame := int(reap["frame"])
+			costs[frame] = _merge_cost(costs, frame, "r", int(reap["microseconds"]))
+		if frame_count >= 0 and frames >= frame_count:
+			break
+		if until_scans >= 0 and int(sensor.call("get_completed_scans")) >= until_scans:
+			break
+	var worst := 0.0
+	var total := 0.0
+	var ranked: Array = []
+	for frame in costs:
+		var parts: Dictionary = costs[frame]
+		var sum_ms := float(int(parts.get("s", 0)) + int(parts.get("r", 0))) / 1000.0
+		worst = maxf(worst, sum_ms)
+		total += sum_ms
+		ranked.append([sum_ms, float(int(parts.get("s", 0))) / 1000.0,
+			float(int(parts.get("r", 0))) / 1000.0])
+	# The costliest frames, each split into its slice and its collection, so a
+	# breach says WHICH part of the LiDAR's work paid for it.
+	ranked.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) > float(b[0]))
+	var costliest: Array = []
+	for entry in ranked.slice(0, 5):
+		costliest.append({"total": entry[0], "slice": entry[1], "collect": entry[2]})
+	var slice_only: Array[float] = []
+	for entry in ranked:
+		slice_only.append(float(entry[1]))
+	slice_only.sort()
+	var slice_median := 0.0 if slice_only.is_empty() else slice_only[slice_only.size() / 2]
+	var missed := 0
+	var worst_gap := 0.0
+	for gap in gaps:
+		worst_gap = maxf(worst_gap, gap)
+		if gap > period_ms * MISSED_FRAME_FACTOR:
+			missed += 1
+	return {
+		"frames": frames,
+		"worst_lidar_milliseconds": worst,
+		"mean_lidar_milliseconds": total / float(maxi(1, frames)),
+		"worst_gap_milliseconds": worst_gap,
+		"missed_frames": missed,
+		"costliest_frames": costliest,
+		"median_slice_milliseconds": slice_median,
+	}
+
+
+## One frame's cost from one source, recorded once however often it is read.
+func _merge_cost(costs: Dictionary, frame: int, source: String, microseconds: int) -> Dictionary:
+	var parts: Dictionary = costs.get(frame, {})
+	parts[source] = microseconds
+	return parts
+
+
+## LIDAR-03: at every window height the panel either keeps clear of the hint
+## and every other panel, or hides itself.
+func _the_panel_clears_the_hint_at_every_height(main: Node) -> void:
+	var panel := main.get_node_or_null("HUD/LidarPanel") as Control
+	if panel == null:
+		return
+	var original := DisplayServer.window_get_size()
+	var results := {}
+	var reached := true
+	var clear := true
+	var shown_as_designed := true
+	for height in WINDOW_HEIGHTS:
+		DisplayServer.window_set_size(Vector2i(original.x, height))
+		var waited := 0
+		while waited < 60 and get_root().size.y != height:
+			await process_frame
+			waited += 1
+		await process_frame
+		await process_frame
+		var actual := get_root().size
+		if actual.y != height:
+			reached = false
+		var rects := _hud_panel_rects(main)
+		var collisions := _lidar_panel_collisions(rects)
+		if not collisions.is_empty():
+			clear = false
+		if panel.visible != (actual.y >= PANEL_SHOWS_FROM_HEIGHT):
+			shown_as_designed = false
+		results[str(height)] = {
+			"window": [actual.x, actual.y], "panel_visible": panel.visible,
+			"collisions": collisions,
+		}
+	DisplayServer.window_set_size(original)
+	var restore := 0
+	while restore < 60 and get_root().size != original:
+		await process_frame
+		restore += 1
+	_evidence["layout_by_height"] = results
+
+	_check("the_window_reaches_every_tested_height", reached, str(results))
+	_check("the_lidar_panel_overlaps_nothing_at_any_height", clear, str(results))
+	_check("the_lidar_panel_shows_only_where_it_fits",
+		shown_as_designed,
+		"shown from %d px | %s" % [PANEL_SHOWS_FROM_HEIGHT, str(results)])
+
+
 # --- helpers
+
+
+## Visible HUD panels by name, with full-screen drawing surfaces left out.
+func _hud_panel_rects(main: Node) -> Dictionary:
+	var hud := main.get_node("HUD")
+	var screen := Vector2(get_root().size)
+	var rects := {}
+	for child in hud.get_children():
+		if not (child is Control):
+			continue
+		var control := child as Control
+		if not control.visible:
+			continue
+		var rect := control.get_global_rect()
+		# Full-screen controls are drawing surfaces, not panels: the autopilot
+		# HUD and the detection overlay both cover the screen on purpose.
+		if rect.size.x <= 1.0 or rect.size.y <= 1.0:
+			continue
+		if rect.size.is_equal_approx(screen):
+			continue
+		rects[control.name] = rect
+	return rects
+
+
+## What the LiDAR panel touches. Edges touching count: a panel resting on the
+## hint's top edge reads as one block.
+func _lidar_panel_collisions(rects: Dictionary) -> Array[String]:
+	var collisions: Array[String] = []
+	if not rects.has("LidarPanel"):
+		return collisions
+	var mine: Rect2 = rects["LidarPanel"]
+	for name in rects:
+		if name == "LidarPanel":
+			continue
+		if mine.intersects(rects[name], true):
+			collisions.append(str(name))
+	return collisions
+
+
+func _collect_slice(sensor: Node, slices: Dictionary) -> void:
+	var cost: Dictionary = sensor.call("get_last_slice_cost")
+	if int(cost["rays"]) > 0:
+		slices[int(cost["frame"])] = cost
+
+
+func _send_key(pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = KEY_L
+	event.pressed = pressed
+	Input.parse_input_event(event)
 
 
 func _requested_evidence_name() -> String:
@@ -285,30 +575,58 @@ func _check(name: String, passed: bool, detail: String) -> void:
 		_failures.append("%s -> %s" % [name, detail])
 
 
+## Two stages, so the file can never claim a verdict the run did not reach
+## (review finding LIDAR-11). The first version fixed result and exit_code
+## BEFORE writing and reading back, so a failed round-trip left "PASS" on disk
+## while the run exited 1; and a failed open left the previous run's artifact
+## in place.
+##
+##   1. Any earlier artifact at this path is removed.
+##   2. The body is written with result "INCOMPLETE" and read back. If either
+##      fails, the run fails and the file - if there is one - says INCOMPLETE.
+##   3. Only then is the verdict decided, written and read back again.
 func _write_evidence() -> void:
-	_evidence["checks"] = _checks
-	_evidence["failures"] = _failures
-	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
-	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
 	var directory := ProjectSettings.globalize_path(EVIDENCE_DIR)
 	DirAccess.make_dir_recursive_absolute(directory)
 	var path := ProjectSettings.globalize_path(_evidence_path())
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+	_evidence["result"] = "INCOMPLETE"
+	_evidence["exit_code"] = null
+	var problem := _store_and_read_back(path, "INCOMPLETE")
+	if problem != "":
+		_failures.append(problem)
+		return
+
+	_evidence["checks"] = _checks
+	_evidence["failures"] = _failures.duplicate()
+	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
+	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
+	problem = _store_and_read_back(path, str(_evidence["result"]))
+	if problem != "":
+		_failures.append(problem)
+		return
+	print("  evidence: %s (round-trip verified)" % _evidence_path())
+
+
+## Writes the evidence and reads it back; "" when it came back as written.
+func _store_and_read_back(path: String, expected_result: String) -> String:
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
-		_failures.append("evidence could not be written to %s" % _evidence_path())
-		return
+		return "evidence could not be written to %s" % _evidence_path()
 	file.store_string(JSON.stringify(_evidence, "  "))
 	file.close()
 	var written := FileAccess.open(path, FileAccess.READ)
 	if written == null:
-		_failures.append("evidence could not be read back from %s" % _evidence_path())
-		return
+		return "evidence could not be read back from %s" % _evidence_path()
 	var parsed = JSON.parse_string(written.get_as_text())
 	written.close()
-	if not (parsed is Dictionary) or (parsed as Dictionary).get("scenario_id") != _requested_scenario_id():
-		_failures.append("evidence did not round-trip at %s" % _evidence_path())
-		return
-	print("  evidence: %s (round-trip verified)" % _evidence_path())
+	if not (parsed is Dictionary) \
+			or (parsed as Dictionary).get("scenario_id") != _requested_scenario_id() \
+			or (parsed as Dictionary).get("result") != expected_result:
+		return "evidence did not round-trip at %s" % _evidence_path()
+	return ""
 
 
 func _finish() -> void:

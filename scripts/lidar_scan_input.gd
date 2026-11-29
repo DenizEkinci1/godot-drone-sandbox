@@ -39,7 +39,7 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	if _sensor == null or _pressed_at_msec < 0 or _hold_engaged:
+	if not is_instance_valid(_sensor) or _pressed_at_msec < 0 or _hold_engaged:
 		return
 	# The press is still down and has outlived the threshold, so it was a hold
 	# all along. Checked every frame rather than on release, because continuous
@@ -51,7 +51,7 @@ func _process(_delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _sensor == null or event.is_echo():
+	if not is_instance_valid(_sensor) or event.is_echo():
 		return
 	if not (event.is_action_pressed("lidar_scan") or event.is_action_released("lidar_scan")):
 		return

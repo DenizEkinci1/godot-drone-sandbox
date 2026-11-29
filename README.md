@@ -658,15 +658,29 @@ yerdedir (`FpvCameraRig.get_view_transform()`); kamera da sensör de onu
 kullanır.
 
 `L` tuşuna kısa basmak bir tarama ister, basılı tutmak sürekli tarar. Zemin
-düzlemi noktaların kendisinden kestirilip ayrılır, kalanı komşuluk ile
-kümelenir ve her küme için 3B kutu, mesafe ve boyut raporlanır. Çıktı
-etiketsizdir: kümeleme ışının çarptığı düğümün adını okumaz.
+düzlemi noktaların kendisinden kestirilip ayrılır (±0,15 m bant), kalanı 2 m'lik
+voxel komşuluğuyla kümelenir ve her küme için 3B kutu, mesafe ve boyut
+raporlanır. Mesafe, ışınların çıktığı kamera merceğinden ölçülür; sağ alttaki
+panel en yakın nesneyi önce listeler. Çıktı etiketsizdir: kümeleme ışının
+çarptığı düğümün adını okumaz.
+
+Tespit karede değil, bir `WorkerThreadPool` iş parçacığında çalışır; sonuç bir
+sonraki fizik karesinde toplanır. Basılı tutmada LiDAR'ın en kötü ana iş
+parçacığı karesi 6,0 ms'yi geçemez (ölçülen ~2,5 ms; tespit karede çalışınca
+~8 ms). Panel, alttaki kontrol ipucunun şeridine taşmadan sığmıyorsa kendini
+gizler: 1280 genişlikte 708 px ve üstü yüksekliklerde görünür.
+
+Bilinen sınır: bir duvara ~2-3,5 m'den yakın park etmiş bir araba o duvarın
+kümesine katılabilir — mesafe tabanlı kümelemenin bölme ödünleşimi. Başka bir
+gövdeye iki voxel kenarından (4 m) yakın olmayan bir araba 10, 15, 20 ve 30 m'de
+kendi kümesini alır.
 
 Sensör, kümeleme ve tuş davranışı headless ölçülür; raycast bir render cihazı
 gerektirmediği için aynı poz aynı bulutu verir. Kapı, sensörün döndürdüğü her
 noktanın kamera konisinin içinde olduğunu (varsayılan eğimde ve -60°'de),
-bulutun kameranın ızgarasıyla nokta nokta aynı olduğunu ve görülen nesnelerin
-bakılan yöne bağlı olduğunu ölçer:
+bulutun kameranın ızgarasıyla nokta nokta aynı olduğunu, görülen nesnelerin
+bakılan yöne bağlı olduğunu, zemin ayırmanın nokta nokta isabetini ve panel
+satırlarının ayrı nesneler olduğunu ölçer:
 
 ```bash
 bash tools/godot.sh --headless --path . --script res://tests/lidar_unit_test.gd
@@ -674,7 +688,9 @@ bash tools/godot.sh --headless --path . --script res://tests/lidar_unit_test.gd
 
 HUD yerleşimi ve kare başına maliyet gerçek bir pencere ister. Headless 64×64
 bir viewport kullanır, bu da alta çapalı kontrolleri çökertir ve panelleri
-gizler; kare bütçesi de ancak gerçekten çizilen bir kareye karşı anlam taşır:
+gizler; kare bütçesi de ancak gerçekten çizilen bir kareye karşı anlam taşır.
+Senaryo önce LiDAR boştayken, sonra `L` basılı tutulurken ölçer ve yerleşimi
+birkaç pencere yüksekliğinde dener:
 
 ```bash
 bash tools/godot.sh --path . --script res://tests/lidar_scenario.gd

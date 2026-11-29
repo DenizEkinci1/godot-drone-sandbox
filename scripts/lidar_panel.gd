@@ -15,10 +15,16 @@ extends Control
 ##
 ## Placed under the detection-history panel on the right. That panel is 484x190
 ## at a (20, 298) margin, so it ends at y = 488; this one starts at 496 and is
-## 160 tall, ending at 656 - clear of the control hint, which occupies
-## y = 676..704 on the left. It hides itself when the window is too short or too
-## narrow to hold it there, the same way the two panels above it do, rather than
-## overlapping something else.
+## 160 tall, ending at 656. It hides itself when the window is too narrow to
+## hold it there, or too short to keep it clear of the control hint: the hint
+## is anchored to the BOTTOM edge, 44 px up, and spans x = 20..900, which
+## reaches under this panel's left edge. So the panel shows from 708 px tall. The first version checked only its own
+## height, so between 656 and 700 px tall it sat on the hint (review finding
+## LIDAR-03); the band is now reserved. detection_history_panel.gd above
+## carries the same blind spot; it predates this phase and is left as recorded.
+##
+## Rows are listed nearest first, in the detector's own order: the nearest
+## object is the one a pilot has to act on.
 ##
 ## Geometry only, because that is what the detector reports: distance, then the
 ## three extents. There is no name or class column and there is nothing to put
@@ -37,6 +43,16 @@ extends Control
 @export var panel_size: Vector2i = Vector2i(484, 160):
 	set(value):
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
+		_apply_layout()
+
+## Height kept clear along the bottom edge: the control hint's band, which
+## starts 44 px above it (HUD/Hint, offset_top = -44 in main.tscn), plus the
+## same 8 px gap this panel keeps from the one above it. Without the gap the
+## panel would be shown at exactly 700 px tall with its bottom edge on the
+## hint's top edge.
+@export_range(0, 400, 1) var reserved_bottom_px: int = 52:
+	set(value):
+		reserved_bottom_px = value
 		_apply_layout()
 
 ## Width kept clear on the left for the rest of the HUD, matching the panels
@@ -78,7 +94,7 @@ func _resolve_overlay() -> void:
 	if overlay_path == NodePath():
 		return
 	_overlay = get_node_or_null(overlay_path)
-	if _overlay != null and _overlay.has_signal("detection_updated"):
+	if is_instance_valid(_overlay) and _overlay.has_signal("detection_updated"):
 		_overlay.connect("detection_updated", _refresh)
 
 
@@ -86,7 +102,7 @@ func _resolve_overlay() -> void:
 ## can be checked without scraping Labels.
 func get_visible_lines() -> Array[String]:
 	var lines: Array[String] = []
-	if _overlay == null:
+	if not is_instance_valid(_overlay):
 		return lines
 	var clusters: Array = _overlay.call("get_clusters")
 	for index in range(mini(clusters.size(), MAX_ROWS)):
@@ -168,7 +184,8 @@ func _apply_layout() -> void:
 	var available := screen.x - float(reserved_left_px) - float(panel_margin.x)
 	var fits := (
 		float(panel_size.x) <= available
-		and float(panel_size.y) + float(panel_margin.y) <= screen.y
+		and float(panel_margin.y) + float(panel_size.y) + float(reserved_bottom_px)
+			<= screen.y
 	)
 	visible = fits
 	if not fits:

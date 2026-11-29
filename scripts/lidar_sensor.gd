@@ -86,6 +86,7 @@ var _completed_scans: int = 0
 var _excluded: Array[RID] = []
 var _last_slice_rays: int = 0
 var _last_slice_usec: int = 0
+var _last_slice_frame: int = -1
 var _slice_origin: Vector3 = Vector3.ZERO
 var _last_scan_origin: Vector3 = Vector3.ZERO
 var _warned_about_rig: bool = false
@@ -150,9 +151,17 @@ func get_last_scan_origin() -> Vector3:
 	return _last_scan_origin
 
 
-## Cost of the most recent slice, in microseconds, with the rays it cast.
+## What the most recent physics frame cost the main thread here: the rays it
+## cast, the microseconds, and which physics frame it was. On the frame a scan
+## finishes, the cost includes handing the cloud on - the signal and whatever
+## its listeners do synchronously - because that is paid in this frame too.
+## The frame number lets a caller sampling from outside attribute each cost to
+## exactly one physics frame, however its own frames line up with them.
 func get_last_slice_cost() -> Dictionary:
-	return {"rays": _last_slice_rays, "microseconds": _last_slice_usec}
+	return {
+		"rays": _last_slice_rays, "microseconds": _last_slice_usec,
+		"frame": _last_slice_frame,
+	}
 
 
 ## The camera's field of view as this sensor sees it: the tangents of the half
@@ -201,6 +210,14 @@ func _sweep_one_slice() -> void:
 	var started := Time.get_ticks_usec()
 	var cast := 0
 
+	# One query for the whole slice, re-aimed per ray. Creating one per ray
+	# allocated 1024 objects a frame and was 26% of the slice's cost, for the
+	# same points (record 48) - and the slice is what a held key pays for every
+	# frame (records 46 and 49).
+	var query := PhysicsRayQueryParameters3D.new()
+	query.exclude = _excluded
+	query.from = origin
+
 	for _column in range(width):
 		if _cursor >= columns:
 			break
@@ -213,10 +230,7 @@ func _sweep_one_slice() -> void:
 			var direction := view.basis * Vector3(
 				x * tangents.x, y * tangents.y, -1.0
 			).normalized()
-			var query := PhysicsRayQueryParameters3D.create(
-				origin, origin + direction * max_range_metres
-			)
-			query.exclude = _excluded
+			query.to = origin + direction * max_range_metres
 			cast += 1
 			var hit := space.intersect_ray(query)
 			if hit.has("position"):
@@ -226,10 +240,11 @@ func _sweep_one_slice() -> void:
 	_rays_this_scan += cast
 	_slices_this_scan += 1
 	_last_slice_rays = cast
-	_last_slice_usec = Time.get_ticks_usec() - started
 
 	if _cursor >= columns:
 		_finish_scan()
+	_last_slice_usec = Time.get_ticks_usec() - started
+	_last_slice_frame = Engine.get_physics_frames()
 
 
 func _finish_scan() -> void:
