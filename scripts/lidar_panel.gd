@@ -13,15 +13,21 @@ extends Control
 ## fixed maximum, and creating and freeing Labels every scan for the
 ## length of a session is churn with nothing to show for it.
 ##
-## Placed under the detection-history panel on the right. That panel is 484x190
-## at a (20, 298) margin, so it ends at y = 488; this one starts at 496 and is
-## 160 tall, ending at 656. It hides itself when the window is too narrow to
-## hold it there, or too short to keep it clear of the control hint: the hint
-## is anchored to the BOTTOM edge, 44 px up, and spans x = 20..900, which
-## reaches under this panel's left edge. So the panel shows from 708 px tall. The first version checked only its own
-## height, so between 656 and 700 px tall it sat on the hint (review finding
-## LIDAR-03); the band is now reserved. detection_history_panel.gd above
-## carries the same blind spot; it predates this phase and is left as recorded.
+## Placed top left, under the speed and altitude readout, which ends at y = 90:
+## at a (20, 98) margin, 484x160, so x = 20..504, y = 98..258 in 1280x720.
+##
+## Not at the bottom right, where it first was. The bottom band of the screen
+## belongs to two things already: the control hint on the left, and the
+## automatic-landing offer in the middle - "Helipad tespit edildi - inecek
+## pisti secin: [1] [2] [3]", 64 px up, about 44 tall, and as wide as its text,
+## which grows with the number of pads on offer. A list at the bottom right
+## sat on the offer's pad keys at 1280x720 and could not be made to miss a line
+## whose width it does not control (review finding R2-01). The user chose this
+## place over shrinking the list to four rows or hiding it while an offer shows.
+##
+## It hides itself rather than overlap: when the window is too narrow to keep
+## it clear of the right-hand column (484-wide panels at a 20 px margin), or too
+## short to keep it above that bottom band - shown from 1016 x 376.
 ##
 ## Rows are listed nearest first, in the detector's own order: the nearest
 ## object is the one a pilot has to act on.
@@ -33,9 +39,10 @@ extends Control
 ## The LidarOverlay this panel renders.
 @export var overlay_path: NodePath
 
-## Distance from the top-right corner, in pixels. The default clears the
-## detection-history panel above it, which ends at y = 298 + 190 = 488.
-@export var panel_margin: Vector2i = Vector2i(20, 496):
+## Distance from the top-left corner, in pixels. The default clears the
+## speed and altitude readout above it (y = 16..90) by the same 8 px gap the
+## right-hand panels keep between themselves.
+@export var panel_margin: Vector2i = Vector2i(20, 98):
 	set(value):
 		panel_margin = value
 		_apply_layout()
@@ -45,21 +52,19 @@ extends Control
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
 		_apply_layout()
 
-## Height kept clear along the bottom edge: the control hint's band, which
-## starts 44 px above it (HUD/Hint, offset_top = -44 in main.tscn), plus the
-## same 8 px gap this panel keeps from the one above it. Without the gap the
-## panel would be shown at exactly 700 px tall with its bottom edge on the
-## hint's top edge.
-@export_range(0, 400, 1) var reserved_bottom_px: int = 52:
+## Height kept clear along the bottom edge: the landing offer's box, whose
+## top sits 110 px above it (AutoLandingHud: bottom_margin 64, a 44 px line and
+## a 2 px border), plus an 8 px gap. The control hint is lower, inside it.
+@export_range(0, 600, 1) var reserved_bottom_px: int = 118:
 	set(value):
 		reserved_bottom_px = value
 		_apply_layout()
 
-## Width kept clear on the left for the rest of the HUD, matching the panels
-## above so all three hide under the same conditions.
-@export_range(0, 2000, 1) var reserved_left_px: int = 340:
+## Width kept clear on the right for the right-hand column - the FPV feed and
+## the detection history, 484 wide at a 20 px margin - plus an 8 px gap.
+@export_range(0, 2000, 1) var reserved_right_px: int = 512:
 	set(value):
-		reserved_left_px = value
+		reserved_right_px = value
 		_apply_layout()
 
 @export var background_color: Color = Color(0.05, 0.06, 0.08, 0.72)
@@ -174,24 +179,23 @@ func _build_ui() -> void:
 
 
 func _apply_layout() -> void:
-	anchor_left = 1.0
-	anchor_right = 1.0
+	anchor_left = 0.0
+	anchor_right = 0.0
 	anchor_top = 0.0
 	anchor_bottom = 0.0
 	# Hidden rather than drawn over the rest of the HUD when there is no room,
-	# matching the two panels above it.
+	# the same way the right-hand panels hide.
 	var screen := get_viewport_rect().size
-	var available := screen.x - float(reserved_left_px) - float(panel_margin.x)
 	var fits := (
-		float(panel_size.x) <= available
+		float(panel_margin.x) + float(panel_size.x) + float(reserved_right_px) <= screen.x
 		and float(panel_margin.y) + float(panel_size.y) + float(reserved_bottom_px)
 			<= screen.y
 	)
 	visible = fits
 	if not fits:
 		return
-	offset_left = -(float(panel_size.x) + float(panel_margin.x))
-	offset_right = -float(panel_margin.x)
+	offset_left = float(panel_margin.x)
+	offset_right = float(panel_margin.x) + float(panel_size.x)
 	offset_top = float(panel_margin.y)
 	offset_bottom = float(panel_margin.y) + float(panel_size.y)
 

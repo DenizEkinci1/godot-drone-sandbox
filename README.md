@@ -660,15 +660,17 @@ kullanır.
 `L` tuşuna kısa basmak bir tarama ister, basılı tutmak sürekli tarar. Zemin
 düzlemi noktaların kendisinden kestirilip ayrılır (±0,15 m bant), kalanı 2 m'lik
 voxel komşuluğuyla kümelenir ve her küme için 3B kutu, mesafe ve boyut
-raporlanır. Mesafe, ışınların çıktığı kamera merceğinden ölçülür; sağ alttaki
-panel en yakın nesneyi önce listeler. Çıktı etiketsizdir: kümeleme ışının
+raporlanır. Mesafe, ışınların çıktığı kamera merceğinden ölçülür; sol üstteki
+panel (hız/irtifa göstergesinin altında) en yakın nesneyi önce listeler. Çıktı etiketsizdir: kümeleme ışının
 çarptığı düğümün adını okumaz.
 
 Tespit karede değil, bir `WorkerThreadPool` iş parçacığında çalışır; sonuç bir
 sonraki fizik karesinde toplanır. Basılı tutmada LiDAR'ın en kötü ana iş
-parçacığı karesi 6,0 ms'yi geçemez (ölçülen ~2,5 ms; tespit karede çalışınca
-~8 ms). Panel, alttaki kontrol ipucunun şeridine taşmadan sığmıyorsa kendini
-gizler: 1280 genişlikte 708 px ve üstü yüksekliklerde görünür.
+parçacığı karesi 6,0 ms'yi geçemez. Beş ardışık koşuda 4,8-5,3 ms ölçüldü;
+tespit karede çalışınca ~8 ms. Pay dar ve ölçüm koşudan koşuya değişir: bu
+makinede odaksız pencere ışın dilimini headless'a göre 2-5 kat yavaşlatıyor.
+Panel alttaki bant (kontrol ipucu ve otomatik iniş teklif satırı) ile sağ
+sütun arasında sığmıyorsa kendini gizler: 1016×376 ve üstünde görünür.
 
 Bilinen sınır: bir duvara ~2-3,5 m'den yakın park etmiş bir araba o duvarın
 kümesine katılabilir — mesafe tabanlı kümelemenin bölme ödünleşimi. Başka bir
@@ -726,7 +728,7 @@ scripts/lidar_sensor.gd              kameranın konisini tarayan LiDAR
 scripts/lidar_cluster_detector.gd    zemin ayırma ve noktalardan kümeleme
 scripts/lidar_scan_input.gd          L tuşu: kısa bas / basılı tut
 scripts/lidar_overlay.gd             tespiti tutar, dünyada tel kafes kutular
-scripts/lidar_panel.gd               sağ alttaki LiDAR nesne listesi
+scripts/lidar_panel.gd               sol üstteki LiDAR nesne listesi
 shaders/fpv_scanline.gdshader  scanline/gürültü ve sinyal bozulması efektleri
 tests/                     doğrulama scriptleri
 tools/godot.sh             Godot ikilisini bulur ve çalıştırır

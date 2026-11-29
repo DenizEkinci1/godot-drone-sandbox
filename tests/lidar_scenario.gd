@@ -11,9 +11,12 @@ extends SceneTree
 ##     bottom-anchored controls - the control hint measures at (20, 20) instead
 ##     of (20, 676) and every panel hides itself for lack of room. Asserting
 ##     "the panels do not overlap" there measures the viewport, not the layout.
-##     The layout is checked at several window heights, not only the one it was
-##     designed at: the window is resizable, and the first version overlapped
-##     the hint between 656 and 700 px (review finding LIDAR-03).
+##     The layout is checked at several window sizes, not only the one it was
+##     designed at, and with the automatic-landing offer actually on screen:
+##     the window is resizable, the first version overlapped the hint between
+##     656 and 700 px (review finding LIDAR-03), and the second sat on the
+##     offer's pad keys at 1280x720 (R2-01) - a line drawn inside a full-screen
+##     control, which the panel list used to skip.
 ##   * The per-frame cost. The scanner spreads a scan over several frames
 ##     precisely so no single frame pays for all 6144 rays, and detection runs
 ##     on a worker so the frame a scan ends in does not pay for it either. That
@@ -38,9 +41,11 @@ const DEFAULT_EVIDENCE_NAME := "LIDAR-E2E.json"
 const DEFAULT_RESULT_LABEL := "LIDAR_SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/lidar_scenario.gd"
 
-## Frame budget for the scanner's own slice. Measured for the camera cone at
-## 1.1 to 1.4 ms per slice (test record 26); 2.0 ms leaves room for a slower
-## machine without letting a whole-scan-per-frame regression through.
+## Frame budget for the scanner's own slice, on the single scan measured first
+## in the run: 1.1 to 1.7 ms per slice (records 26, 44, 46). 2.0 ms leaves room
+## without letting a whole-scan-per-frame regression through. Slices measured
+## later, while the key is held, run 2-5 ms in an unfocused window (record 49);
+## those are bounded by the frame budget below, not by this one.
 const MAX_SLICE_MILLISECONDS := 2.0
 
 ## Kriter 12: the worst main-thread frame the LiDAR causes while the key is
@@ -58,14 +63,24 @@ const WARMUP_SCANS := 2
 ## not by itself the LiDAR's.
 const MISSED_FRAME_FACTOR := 1.5
 
-## Window heights the layout is checked at, spanning the band the first
-## version overlapped in (656-700) and the threshold the panel now shows from
-## (708 = 496 + 160 + 44 for the hint + 8 px gap). All even: on a 2x (Retina)
-## display a window is sized in points, so an odd pixel height is unreachable
-## - asked for 707, the window measured 706.
-const WINDOW_HEIGHTS: Array[int] = [720, 708, 706, 700, 690, 680, 660, 656, 640]
-const DESIGN_HEIGHT := 720
-const PANEL_SHOWS_FROM_HEIGHT := 708
+## Window sizes the layout is checked at: the design size, the band the
+## first two versions overlapped in, and both sides of each threshold the panel
+## now shows from - 1016 wide (20 + 484 + 512 for the right-hand column) and
+## 376 tall (98 + 160 + 118 for the landing offer's band). All even: on a 2x
+## (Retina) display a window is sized in points, so an odd pixel size is
+## unreachable - asked for 707, the window measured 706.
+const WINDOW_SIZES: Array[Vector2i] = [
+	Vector2i(1280, 720), Vector2i(1280, 700), Vector2i(1280, 656),
+	Vector2i(1280, 400), Vector2i(1280, 376), Vector2i(1280, 374),
+	Vector2i(1100, 720), Vector2i(1016, 720), Vector2i(1014, 720), Vector2i(900, 720),
+]
+const DESIGN_SIZE := Vector2i(1280, 720)
+const PANEL_SHOWS_FROM := Vector2i(1016, 376)
+## The landing offer at each size: the three pads the review measured with,
+## and the widest offer there can be.
+const OFFERED_PADS: Array = [[1, 2, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+
+const ClientScript := preload("res://scripts/helipad_detection_client.gd")
 
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 
@@ -111,7 +126,7 @@ func _initialize() -> void:
 	var window := get_root().size
 	_evidence["window"] = {"x": window.x, "y": window.y}
 	_check("the_window_is_the_configured_size",
-		window.x == 1280 and window.y == DESIGN_HEIGHT,
+		window.x == DESIGN_SIZE.x and window.y == DESIGN_SIZE.y,
 		"%dx%d" % [window.x, window.y])
 	_check("a_rendering_device_exists",
 		RenderingServer.get_video_adapter_name() != "",
@@ -122,7 +137,7 @@ func _initialize() -> void:
 	_the_hud_panels_do_not_overlap(main)
 	if overlay != null:
 		await _holding_the_key_stays_within_the_frame_budget(main, sensor, overlay)
-	await _the_panel_clears_the_hint_at_every_height(main)
+	await _the_panel_clears_the_bottom_band_at_every_size(main)
 
 	_finish()
 
@@ -424,50 +439,109 @@ func _merge_cost(costs: Dictionary, frame: int, source: String, microseconds: in
 	return parts
 
 
-## LIDAR-03: at every window height the panel either keeps clear of the hint
-## and every other panel, or hides itself.
-func _the_panel_clears_the_hint_at_every_height(main: Node) -> void:
+## LIDAR-03 and R2-01: at every window size, with the landing offer on
+## screen, the panel either keeps clear of everything else or hides itself.
+##
+## The offer is raised for real - detections handed to the autopilot, the way
+## the detection client hands them over - with the client's polling off so it
+## cannot clear them in between. No pad is selected, so nothing flies.
+func _the_panel_clears_the_bottom_band_at_every_size(main: Node) -> void:
 	var panel := main.get_node_or_null("HUD/LidarPanel") as Control
-	if panel == null:
+	var autopilot := main.get_node_or_null("AutoLandingController")
+	var offer_hud := main.get_node_or_null("HUD/AutoLandingHud")
+	var client := main.get_node_or_null("HUD/HelipadDetectionClient")
+	if panel == null or autopilot == null or offer_hud == null or client == null:
+		_check("the_landing_offer_can_be_raised", false,
+			"panel %s, autopilot %s, hud %s, client %s" % [
+				str(panel), str(autopilot), str(offer_hud), str(client)])
 		return
+	client.set("polling_enabled", false)
+	var rig := main.get_node("Drone/VisualPivot/FpvRig") as Node3D
+	var ground_pad := main.get_node("Helipad") as Node3D
 	var original := DisplayServer.window_get_size()
 	var results := {}
 	var reached := true
 	var clear := true
+	var offered := true
 	var shown_as_designed := true
-	for height in WINDOW_HEIGHTS:
-		DisplayServer.window_set_size(Vector2i(original.x, height))
+	for size in WINDOW_SIZES:
+		DisplayServer.window_set_size(size)
 		var waited := 0
-		while waited < 60 and get_root().size.y != height:
+		while waited < 60 and get_root().size != size:
 			await process_frame
 			waited += 1
 		await process_frame
-		await process_frame
 		var actual := get_root().size
-		if actual.y != height:
+		if actual != size:
 			reached = false
-		var rects := _hud_panel_rects(main)
-		var collisions := _lidar_panel_collisions(rects)
-		if not collisions.is_empty():
-			clear = false
-		if panel.visible != (actual.y >= PANEL_SHOWS_FROM_HEIGHT):
+		var expect_shown := actual.x >= PANEL_SHOWS_FROM.x and actual.y >= PANEL_SHOWS_FROM.y
+		if panel.visible != expect_shown:
 			shown_as_designed = false
-		results[str(height)] = {
-			"window": [actual.x, actual.y], "panel_visible": panel.visible,
-			"collisions": collisions,
-		}
+		for pads in OFFERED_PADS:
+			var line := await _raise_offer(autopilot, offer_hud, rig, ground_pad, pads)
+			var rects := _hud_panel_rects(main)
+			var banner_on_screen := false
+			for name in rects:
+				if str(name).begins_with("AutoLandingHud/"):
+					banner_on_screen = true
+			if not banner_on_screen or line.is_empty():
+				offered = false
+			var collisions := _lidar_panel_collisions(rects)
+			if not collisions.is_empty():
+				clear = false
+			results["%dx%d, %d pads" % [size.x, size.y, pads.size()]] = {
+				"window": [actual.x, actual.y], "panel_visible": panel.visible,
+				"offer": line, "offer_box_listed": banner_on_screen, "collisions": collisions,
+			}
+	autopilot.call("report_detections", [])
 	DisplayServer.window_set_size(original)
 	var restore := 0
 	while restore < 60 and get_root().size != original:
 		await process_frame
 		restore += 1
-	_evidence["layout_by_height"] = results
+	_evidence["layout_by_size"] = results
 
-	_check("the_window_reaches_every_tested_height", reached, str(results))
-	_check("the_lidar_panel_overlaps_nothing_at_any_height", clear, str(results))
-	_check("the_lidar_panel_shows_only_where_it_fits",
-		shown_as_designed,
-		"shown from %d px | %s" % [PANEL_SHOWS_FROM_HEIGHT, str(results)])
+	_check("the_window_reaches_every_tested_size", reached, str(results))
+	_check("the_landing_offer_is_on_screen_at_every_size", offered, str(results))
+	_check("the_lidar_panel_overlaps_nothing_at_any_size", clear, str(results))
+	_check("the_lidar_panel_shows_only_where_it_fits", shown_as_designed,
+		"shown from %dx%d | %s" % [PANEL_SHOWS_FROM.x, PANEL_SHOWS_FROM.y, str(results)])
+
+
+## Hands the autopilot one detection per pad number, all on the ground pad's
+## box in the FPV image, and returns the line the offer HUD then shows.
+func _raise_offer(
+	autopilot: Node, offer_hud: Node, rig: Node3D, pad: Node3D, numbers: Array
+) -> String:
+	var box := _live_box(rig, pad)
+	var items: Array = []
+	for number in numbers:
+		items.append(ClientScript.TrackedDetection.new(box, 0.9, int(number), int(number)))
+	autopilot.call("report_detections", items)
+	await process_frame
+	await process_frame
+	return str(offer_hud.call("current_line"))
+
+
+## The ground pad's rim, projected into the FPV image: the box a detector
+## would report for it.
+func _live_box(rig: Node3D, pad: Node3D) -> Rect2i:
+	var camera := rig.get_node("FpvViewport/FpvCamera") as Camera3D
+	var viewport := rig.get_node("FpvViewport") as SubViewport
+	var low := Vector2(INF, INF)
+	var high := Vector2(-INF, -INF)
+	for index in range(8):
+		var angle := TAU * float(index) / 8.0
+		var rim := pad.global_position + Vector3(cos(angle) * 7.0, 0.2, sin(angle) * 7.0)
+		if camera.is_position_behind(rim):
+			return Rect2i()
+		var projected := camera.unproject_position(rim)
+		low = Vector2(minf(low.x, projected.x), minf(low.y, projected.y))
+		high = Vector2(maxf(high.x, projected.x), maxf(high.y, projected.y))
+	var seen := Rect2(low, high - low).intersection(Rect2(Vector2.ZERO, Vector2(viewport.size)))
+	if seen.size.x < 1.0 or seen.size.y < 1.0:
+		return Rect2i()
+	return Rect2i(Vector2i(seen.position.round()), Vector2i(seen.size.round()))
 
 
 # --- helpers
@@ -485,11 +559,20 @@ func _hud_panel_rects(main: Node) -> Dictionary:
 		if not control.visible:
 			continue
 		var rect := control.get_global_rect()
-		# Full-screen controls are drawing surfaces, not panels: the autopilot
-		# HUD and the detection overlay both cover the screen on purpose.
-		if rect.size.x <= 1.0 or rect.size.y <= 1.0:
-			continue
-		if rect.size.is_equal_approx(screen):
+		# Controls with no area of their own, or one covering the whole screen,
+		# are drawing surfaces, not panels. What they DRAW still takes space,
+		# so their visible boxes are listed by themselves. The landing offer is
+		# one: AutoLandingHud is a 0x0 control that positions its border and
+		# background absolutely, so skipping it as "too small" is what hid the
+		# offer from the first two versions of this check (review finding R2-01).
+		var surface := rect.size.x <= 1.0 or rect.size.y <= 1.0 \
+			or rect.size.is_equal_approx(screen)
+		if surface:
+			for part in control.get_children():
+				if part is ColorRect and (part as ColorRect).is_visible_in_tree():
+					var box := (part as ColorRect).get_global_rect()
+					if box.size.x > 1.0 and box.size.y > 1.0 and not box.size.is_equal_approx(screen):
+						rects["%s/%s" % [control.name, part.name]] = box
 			continue
 		rects[control.name] = rect
 	return rects

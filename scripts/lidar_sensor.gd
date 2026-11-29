@@ -33,9 +33,12 @@ extends Node3D
 ## so the drone genuinely moves during a scan and that distortion is kept rather
 ## than hidden.
 ##
-## The drone's own hull is excluded from every ray. A ray cast from inside or
-## above the body and aimed down strikes its own collider - measured, the very
-## first probe from 25 m returned "Drone @ 23.2m" and nothing else. Every owning
+## The drone's own hull is excluded from every ray. A ray cast from above the
+## body and aimed down strikes its own collider - measured, the very first
+## probe from 25 m returned "Drone @ 23.2m" and nothing else. From today's lens,
+## which sits inside the hull collider, a ray would pass out of the hull anyway
+## (rays starting inside a shape do not hit it by default), but the exclusion
+## keeps the hull out wherever the camera is mounted. Every owning
 ## CollisionObject3D is found by walking up the tree, so remounting this node
 ## cannot silently break it.
 ##

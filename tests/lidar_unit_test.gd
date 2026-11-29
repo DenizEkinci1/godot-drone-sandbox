@@ -105,6 +105,8 @@ func _initialize() -> void:
 	await _every_point_is_inside_the_cameras_cone(main)
 	await _what_is_seen_depends_on_the_heading(main)
 	await _the_sensor_never_returns_its_own_hull(main)
+	await _the_hull_is_excluded_when_it_is_in_the_way(main)
+	await _a_waiting_cloud_is_replaced_by_a_newer_one(main)
 	await _a_queued_request_cannot_pile_up(main)
 	await _the_grid_sits_at_cell_centres(main)
 	await _the_ground_is_removed_point_by_point(main)
@@ -114,6 +116,7 @@ func _initialize() -> void:
 	await _an_empty_cloud_detects_nothing()
 	await _a_cloud_with_no_floor_keeps_every_point()
 	await _the_key_taps_once_and_holds_continuously(main)
+	await _a_hold_ends_even_when_its_release_is_lost(main)
 	await _the_panel_reports_geometry_and_nothing_else(main)
 
 	_finish()
@@ -294,12 +297,12 @@ func _what_is_seen_depends_on_the_heading(main: Node) -> void:
 		"fewest %d" % fewest_clusters)
 
 
-## The hull is in the way and must be excluded.
+## Nothing the sensor returns is on or inside its own hull.
 ##
-## Measured before the exclusion existed: a downward beam from a mast above the
-## body returned "Drone @ 23.2m" and nothing else. The camera sits inside the
-## hull collider (0.52 m forward of its centre, radius 0.85 m), so with the
-## exclusion gone every ray would stop on the drone at once.
+## This alone does not prove the hull is excluded: the lens sits INSIDE the
+## hull collider (0.52 m forward of its centre, radius 0.85 m), and a ray that
+## starts inside a shape passes out of it by default, so from the lens the
+## hull is never hit either way. The next check puts the hull in the way.
 func _the_sensor_never_returns_its_own_hull(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var captured := await _one_scan(sensor, 60)
@@ -319,6 +322,138 @@ func _the_sensor_never_returns_its_own_hull(main: Node) -> void:
 			inside += 1
 	_check("the_cloud_clears_the_hull", inside == 0,
 		"%d points within %.1f m, nearest %.2f m" % [inside, HULL_CLEARANCE, nearest])
+
+
+## Korunan 2: the hull is excluded, measured where it is actually in the way.
+##
+## The lens is raised above the body and pointed straight down - the pose of
+## the very first probe, which returned "Drone @ 23.2m" and nothing else before
+## the exclusion existed. The gate's own unexcluded ray proves the hull is in
+## the path; the sensor must then see past it.
+func _the_hull_is_excluded_when_it_is_in_the_way(main: Node) -> void:
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var rig := drone.get_node("VisualPivot/FpvRig") as Node3D
+	var position_was := rig.position
+	var pitch_was := float(rig.fpv_pitch_degrees)
+	rig.position = Vector3(0.0, 1.5, 0.0)
+	rig.fpv_pitch_degrees = -89.0
+	var sensor := await _settled_sensor(main)
+	var view: Transform3D = rig.call("get_view_transform")
+	var space := main.get_viewport().world_3d.direct_space_state
+	var probe := PhysicsRayQueryParameters3D.create(view.origin, view.origin - view.basis.z * 10.0)
+	var blocked = space.intersect_ray(probe).get("collider")
+	_check("the_hull_is_in_the_way_of_a_lens_above_it", blocked == drone,
+		"an unexcluded ray straight down stops on %s" % str(blocked))
+	var captured := await _one_scan(sensor, 60)
+	var on_hull := 0
+	var centre := drone.global_position
+	if not captured.is_empty():
+		for point in captured[0]:
+			var offset := point - centre
+			if Vector2(offset.x, offset.z).length() <= 0.86 and absf(offset.y) <= 0.16:
+				on_hull += 1
+	_check("the_sensor_sees_past_its_own_hull",
+		not captured.is_empty() and captured[0].size() > 0 and on_hull == 0,
+		"%d of %d points on the hull" % [
+			on_hull, 0 if captured.is_empty() else captured[0].size(),
+		])
+	rig.position = position_was
+	rig.fpv_pitch_degrees = pitch_was
+	await _settled_sensor(main)
+
+
+## A cloud that arrives while a detection runs waits; a newer one replaces it,
+## and the newest is the one detected last - so the boxes left on screen are
+## the last scan's (review finding R2-04: this path ran in no gate).
+##
+## Driven through the sensor's own signal, three clouds in one frame: the first
+## starts a detection, the second waits, the third replaces the second. Within
+## one frame the first cannot have been collected, so this is deterministic.
+func _a_waiting_cloud_is_replaced_by_a_newer_one(main: Node) -> void:
+	var overlay := main.get_node("LidarOverlay")
+	var sensor := await _settled_sensor(main)
+	var captured := await _one_scan(sensor, 60)
+	var frames := 0
+	while frames < 120 and bool(overlay.call("is_detecting")):
+		await physics_frame
+		frames += 1
+	if captured.is_empty():
+		_check("a_newer_cloud_replaces_a_waiting_one", false, "no scan to replay")
+		return
+	var full: PackedVector3Array = captured[0]
+	var waiting := full.slice(0, full.size() / 2)
+	var newest := full.slice(0, full.size() / 3)
+	var detections_before := int(overlay.call("get_detection_count"))
+	var replaced_before := int(overlay.call("get_replaced_cloud_count"))
+	sensor.emit_signal("scan_completed", full)
+	sensor.emit_signal("scan_completed", waiting)
+	sensor.emit_signal("scan_completed", newest)
+	var busy := bool(overlay.call("is_detecting"))
+	frames = 0
+	while frames < 120 and bool(overlay.call("is_detecting")):
+		await physics_frame
+		frames += 1
+	var detections := int(overlay.call("get_detection_count")) - detections_before
+	var replaced := int(overlay.call("get_replaced_cloud_count")) - replaced_before
+	_check("a_newer_cloud_replaces_a_waiting_one",
+		busy and replaced == 1 and detections == 2
+			and int(overlay.call("get_last_cloud_size")) == newest.size(),
+		"busy %s, %d replaced, %d detected, last shown %d points (newest %d)" % [
+			str(busy), replaced, detections, int(overlay.call("get_last_cloud_size")),
+			newest.size(),
+		])
+
+
+## A hold ends when the key comes up, even if this node never sees the
+## release: delivered while the settings menu was open, or lost altogether
+## (review finding R2-02 - continuous scanning stayed on for good).
+func _a_hold_ends_even_when_its_release_is_lost(main: Node) -> void:
+	var sensor := await _settled_sensor(main)
+	var input_node := main.get_node("HUD/LidarScanInput")
+	var menu := main.get_node("HUD/SettingsMenu")
+	input_node.hold_threshold_seconds = TEST_HOLD_THRESHOLD
+
+	# Held, then the menu opens, then the key comes up while it is open.
+	_send_key(true)
+	await _settle_input()
+	await _wait_for_hold(input_node)
+	var engaged := bool(sensor.call("is_continuous"))
+	menu.call("set_open", true)
+	await _settle_input()
+	_send_key(false)
+	await _settle_input()
+	_check("a_release_while_the_menu_is_open_ends_the_hold",
+		engaged and not bool(sensor.call("is_continuous")),
+		"engaged %s, continuous after release %s" % [
+			str(engaged), str(sensor.call("is_continuous")),
+		])
+	menu.call("set_open", false)
+	await _settle_input()
+
+	# Held, then the key state drops with no event at all.
+	_send_key(true)
+	await _settle_input()
+	await _wait_for_hold(input_node)
+	engaged = bool(sensor.call("is_continuous"))
+	Input.action_release("lidar_scan")
+	await _settle_input()
+	_check("a_lost_release_still_ends_the_hold",
+		engaged and not bool(sensor.call("is_continuous")),
+		"engaged %s, continuous after the key dropped %s" % [
+			str(engaged), str(sensor.call("is_continuous")),
+		])
+	_send_key(false)
+	await _settle_input()
+	input_node.hold_threshold_seconds = SHIPPED_HOLD_THRESHOLD
+	for _index in range(12):
+		await physics_frame
+
+
+func _wait_for_hold(input_node: Node) -> void:
+	var waited := 0
+	while waited < 30 and not bool(input_node.call("is_hold_engaged")):
+		await process_frame
+		waited += 1
 
 
 ## A mashed key must not turn into seconds of scanning.

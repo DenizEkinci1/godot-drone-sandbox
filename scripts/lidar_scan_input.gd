@@ -39,7 +39,17 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	if not is_instance_valid(_sensor) or _pressed_at_msec < 0 or _hold_engaged:
+	if not is_instance_valid(_sensor) or _pressed_at_msec < 0:
+		return
+	# The key is the authority on whether a press is still going on, not the
+	# release event. A release can be lost to this node: delivered while the
+	# settings menu has the keyboard, eaten by a focused control, or never sent
+	# because the window lost focus first. Waiting for that event left
+	# continuous scanning on for good (review finding R2-02).
+	if not Input.is_action_pressed("lidar_scan"):
+		_end_press()
+		return
+	if _hold_engaged:
 		return
 	# The press is still down and has outlived the threshold, so it was a hold
 	# all along. Checked every frame rather than on release, because continuous
@@ -55,27 +65,35 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not (event.is_action_pressed("lidar_scan") or event.is_action_released("lidar_scan")):
 		return
+
+	if event.is_action_released("lidar_scan"):
+		# A release always ends the press this node started, menu or no menu:
+		# the menu may take a NEW press, but it cannot own a hold that began
+		# before it opened.
+		if _pressed_at_msec >= 0:
+			get_viewport().set_input_as_handled()
+		_end_press()
+		return
+
 	if _menu_is_open():
 		return
-	# Handled either way: the key belongs to the scanner whenever the menu is
-	# closed, and letting it fall through would hand a release to whatever else
-	# reads this key next.
+	# The key belongs to the scanner whenever the menu is closed, and letting
+	# it fall through would hand it to whatever else reads this key next.
 	get_viewport().set_input_as_handled()
+	_pressed_at_msec = Time.get_ticks_msec()
+	_hold_engaged = false
+	# Asked for on the way down, not on release. A tap must deliver a whole
+	# scan, and a scan takes about six frames - so waiting for the release
+	# would only delay it.
+	_sensor.call("request_scan")
 
-	if event.is_action_pressed("lidar_scan"):
-		_pressed_at_msec = Time.get_ticks_msec()
-		_hold_engaged = false
-		# Asked for on the way down, not on release. A tap must deliver a whole
-		# scan, and a scan takes about six frames - so waiting for the release
-		# would only delay it.
-		_sensor.call("request_scan")
-		return
 
+## The press is over. Stops asking for more; the scan in flight still
+## finishes, so a release never leaves half a cloud on screen.
+func _end_press() -> void:
 	_pressed_at_msec = -1
 	if _hold_engaged:
 		_hold_engaged = false
-		# Stops asking for more; the scan in flight still finishes, so a
-		# release never leaves half a cloud on screen.
 		_sensor.call("set_continuous", false)
 
 
