@@ -670,7 +670,8 @@ parçacığı karesi 6,0 ms'yi geçemez. Beş ardışık koşuda 4,8-5,3 ms öl�
 tespit karede çalışınca ~8 ms. Pay dar ve ölçüm koşudan koşuya değişir: bu
 makinede odaksız pencere ışın dilimini headless'a göre 2-5 kat yavaşlatıyor.
 Panel alttaki bant (kontrol ipucu ve otomatik iniş teklif satırı) ile sağ
-sütun arasında sığmıyorsa kendini gizler: 1016×376 ve üstünde görünür.
+sütun arasında sığmıyorsa kendini gizler: 1016×424 ve üstünde görünür. Açık ayar
+menüsü, öteki paneller gibi onu da örter.
 
 Bilinen sınır: bir duvara ~2-3,5 m'den yakın park etmiş bir araba o duvarın
 kümesine katılabilir — mesafe tabanlı kümelemenin bölme ödünleşimi. Başka bir

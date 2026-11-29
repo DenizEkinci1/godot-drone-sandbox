@@ -66,16 +66,21 @@ const MISSED_FRAME_FACTOR := 1.5
 ## Window sizes the layout is checked at: the design size, the band the
 ## first two versions overlapped in, and both sides of each threshold the panel
 ## now shows from - 1016 wide (20 + 484 + 512 for the right-hand column) and
-## 376 tall (98 + 160 + 118 for the landing offer's band). All even: on a 2x
+## 424 tall (98 + 208 for the measured panel + 118 for the landing offer's
+## band). All even: on a 2x
 ## (Retina) display a window is sized in points, so an odd pixel size is
 ## unreachable - asked for 707, the window measured 706.
 const WINDOW_SIZES: Array[Vector2i] = [
 	Vector2i(1280, 720), Vector2i(1280, 700), Vector2i(1280, 656),
-	Vector2i(1280, 400), Vector2i(1280, 376), Vector2i(1280, 374),
+	Vector2i(1280, 430), Vector2i(1280, 424), Vector2i(1280, 422),
 	Vector2i(1100, 720), Vector2i(1016, 720), Vector2i(1014, 720), Vector2i(900, 720),
 ]
 const DESIGN_SIZE := Vector2i(1280, 720)
-const PANEL_SHOWS_FROM := Vector2i(1016, 376)
+const PANEL_SHOWS_FROM := Vector2i(1016, 424)
+## A size where the open settings menu and the panel do share pixels, so the
+## check that the menu covers the panel is not vacuous: measured 74 x 63 px of
+## overlap at 1280 x 600 (review finding R3-02).
+const MENU_OVERLAP_SIZE := Vector2i(1280, 600)
 ## The landing offer at each size: the three pads the review measured with,
 ## and the widest offer there can be.
 const OFFERED_PADS: Array = [[1, 2, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9]]
@@ -134,10 +139,12 @@ func _initialize() -> void:
 
 	await _one_scan_costs_no_frame_too_much(sensor)
 	await _the_boxes_and_the_list_agree(sensor, overlay, panel)
+	_every_row_is_inside_the_panel(panel)
 	_the_hud_panels_do_not_overlap(main)
 	if overlay != null:
 		await _holding_the_key_stays_within_the_frame_budget(main, sensor, overlay)
 	await _the_panel_clears_the_bottom_band_at_every_size(main)
+	await _the_open_menu_covers_the_panel(main)
 
 	_finish()
 
@@ -225,6 +232,85 @@ func _the_boxes_and_the_list_agree(sensor: Node, overlay: Node, panel: Node) -> 
 			vertices == clusters.size() * 24,
 			"%d vertices for %d clusters" % [vertices, clusters.size()])
 		_check("the_boxes_are_visible", boxes.visible, "visible = %s" % str(boxes.visible))
+
+
+## R3-01: every row the panel shows is drawn inside the panel's own box.
+##
+## Run after a detection has filled all eight rows. The first version was 160
+## px tall for 196 px of text, so the last rows fell below its background onto
+## the sky; the gates read the rows' text and never where it was drawn.
+func _every_row_is_inside_the_panel(panel: Node) -> void:
+	if panel == null:
+		return
+	var box := (panel as Control).get_global_rect()
+	var rows := panel.get_node_or_null("Column/Rows")
+	var shown := 0
+	var outside: Array[String] = []
+	if rows != null:
+		for row in rows.get_children():
+			var label := row as Label
+			if label == null or not label.is_visible_in_tree():
+				continue
+			shown += 1
+			if not box.encloses(label.get_global_rect()):
+				outside.append("%s %s" % [label.text.substr(0, 3), str(label.get_global_rect())])
+	_evidence["panel_rect"] = [box.position.x, box.position.y, box.size.x, box.size.y]
+	_evidence["panel_rows_outside_the_box"] = outside
+	_check("every_row_is_inside_the_panel",
+		shown == int(panel.get("MAX_ROWS")) and outside.is_empty(),
+		"%d rows shown in %s; outside the box: %s" % [shown, str(box), str(outside)])
+
+
+## R3-02: the open settings menu is drawn over the LiDAR panel, as it is over
+## every other panel - not under it.
+##
+## Measured at a size where the two really overlap, so the order matters. Draw
+## order between siblings is tree order (later on top) unless a z_index says
+## otherwise, so both are checked.
+func _the_open_menu_covers_the_panel(main: Node) -> void:
+	var panel := main.get_node_or_null("HUD/LidarPanel") as Control
+	var menu := main.get_node_or_null("HUD/SettingsMenu") as Control
+	if panel == null or menu == null or not menu.has_method("set_open"):
+		_check("the_open_menu_covers_the_panel", false, "panel %s, menu %s" % [str(panel), str(menu)])
+		return
+	var original := DisplayServer.window_get_size()
+	DisplayServer.window_set_size(MENU_OVERLAP_SIZE)
+	var waited := 0
+	while waited < 60 and get_root().size != MENU_OVERLAP_SIZE:
+		await process_frame
+		waited += 1
+	menu.call("set_open", true)
+	await process_frame
+	await process_frame
+	var shared := panel.get_global_rect().intersection(menu.get_global_rect())
+	var overlapping := panel.is_visible_in_tree() and menu.is_visible_in_tree() \
+		and shared.size.x > 0.0 and shared.size.y > 0.0
+	var under := panel.get_index() < menu.get_index() and panel.z_index <= menu.z_index
+	# Everything else drawn over the open menu is recorded, not failed: the
+	# landing HUD comes after it too, and predates this phase.
+	var above_menu: Array[String] = []
+	for child in menu.get_parent().get_children():
+		if child is CanvasItem and child.get_index() > menu.get_index() \
+				and (child as CanvasItem).is_visible_in_tree():
+			above_menu.append(str(child.name))
+	_evidence["menu_check"] = {
+		"window": [get_root().size.x, get_root().size.y],
+		"shared": [shared.size.x, shared.size.y],
+		"panel_index": panel.get_index(), "menu_index": menu.get_index(),
+		"drawn_after_the_menu": above_menu,
+	}
+	menu.call("set_open", false)
+	DisplayServer.window_set_size(original)
+	var restore := 0
+	while restore < 60 and get_root().size != original:
+		await process_frame
+		restore += 1
+	_check("the_open_menu_overlaps_the_panel_at_the_tested_size", overlapping,
+		"%s shared at %dx%d" % [str(shared.size), MENU_OVERLAP_SIZE.x, MENU_OVERLAP_SIZE.y])
+	_check("the_open_menu_covers_the_panel", under,
+		"panel index %d, menu index %d; drawn after the menu: %s" % [
+			panel.get_index(), menu.get_index(), str(above_menu),
+		])
 
 
 ## The layout measurement headless cannot make.

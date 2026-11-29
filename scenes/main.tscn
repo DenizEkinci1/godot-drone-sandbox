@@ -518,6 +518,10 @@ detection_history_path = NodePath("../DetectionHistory")
 script = ExtResource("9_settings_store")
 detection_client_path = NodePath("../HelipadDetectionClient")
 
+[node name="LidarPanel" type="Control" parent="HUD"]
+script = ExtResource("18_lidar_panel")
+overlay_path = NodePath("../../LidarOverlay")
+
 [node name="SettingsMenu" type="Control" parent="HUD"]
 script = ExtResource("10_settings_menu")
 settings_store_path = NodePath("../SettingsStore")
@@ -531,10 +535,6 @@ settings_menu_path = NodePath("../SettingsMenu")
 script = ExtResource("16_lidar_input")
 sensor_path = NodePath("../../Drone/LidarSensor")
 settings_menu_path = NodePath("../SettingsMenu")
-
-[node name="LidarPanel" type="Control" parent="HUD"]
-script = ExtResource("18_lidar_panel")
-overlay_path = NodePath("../../LidarOverlay")
 
 [node name="Building8" type="StaticBody3D" parent="Buildings"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -42, 6, -42)

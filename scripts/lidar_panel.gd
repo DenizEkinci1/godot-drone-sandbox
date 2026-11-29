@@ -14,7 +14,7 @@ extends Control
 ## length of a session is churn with nothing to show for it.
 ##
 ## Placed top left, under the speed and altitude readout, which ends at y = 90:
-## at a (20, 98) margin, 484x160, so x = 20..504, y = 98..258 in 1280x720.
+## at a (20, 98) margin, 484x208, so x = 20..504, y = 98..306 in 1280x720.
 ##
 ## Not at the bottom right, where it first was. The bottom band of the screen
 ## belongs to two things already: the control hint on the left, and the
@@ -27,7 +27,14 @@ extends Control
 ##
 ## It hides itself rather than overlap: when the window is too narrow to keep
 ## it clear of the right-hand column (484-wide panels at a 20 px margin), or too
-## short to keep it above that bottom band - shown from 1016 x 376.
+## short to keep it above that bottom band - shown from 1016 x 424.
+##
+## Its height is MEASURED, not chosen: the title and all MAX_ROWS rows, laid out
+## at their real font sizes, plus the column's padding - 208 px today. The
+## first version fixed it at 160 px, which holds about six of the eight rows;
+## the last two were drawn below the box, straight onto the sky, and no gate
+## noticed because the gates read the rows' text, not where it landed (review
+## finding R3-01). The exported height is now a floor only.
 ##
 ## Rows are listed nearest first, in the detector's own order: the nearest
 ## object is the one a pilot has to act on.
@@ -47,6 +54,8 @@ extends Control
 		panel_margin = value
 		_apply_layout()
 
+## Width, and a floor on the height: the panel is drawn at least as tall as
+## its content measures (_measure_full_height), whatever this says.
 @export var panel_size: Vector2i = Vector2i(484, 160):
 	set(value):
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
@@ -85,10 +94,16 @@ var _title: Label = null
 var _empty: Label = null
 var _rows_box: VBoxContainer = null
 var _rows: Array[Label] = []
+var _column: VBoxContainer = null
+var _full_height: float = 0.0
+
+## Inner padding between the panel's edge and its column of text.
+const COLUMN_PADDING := Vector2(10.0, 6.0)
 
 
 func _ready() -> void:
 	_build_ui()
+	_full_height = _measure_full_height()
 	_resolve_overlay()
 	get_viewport().size_changed.connect(_apply_layout)
 	_apply_layout()
@@ -145,11 +160,12 @@ func _build_ui() -> void:
 	column.name = "Column"
 	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.set_anchors_preset(Control.PRESET_FULL_RECT)
-	column.offset_left = 10.0
-	column.offset_top = 6.0
-	column.offset_right = -10.0
-	column.offset_bottom = -6.0
+	column.offset_left = COLUMN_PADDING.x
+	column.offset_top = COLUMN_PADDING.y
+	column.offset_right = -COLUMN_PADDING.x
+	column.offset_bottom = -COLUMN_PADDING.y
 	add_child(column)
+	_column = column
 
 	_title = Label.new()
 	_title.name = "Title"
@@ -188,7 +204,7 @@ func _apply_layout() -> void:
 	var screen := get_viewport_rect().size
 	var fits := (
 		float(panel_margin.x) + float(panel_size.x) + float(reserved_right_px) <= screen.x
-		and float(panel_margin.y) + float(panel_size.y) + float(reserved_bottom_px)
+		and float(panel_margin.y) + _panel_height() + float(reserved_bottom_px)
 			<= screen.y
 	)
 	visible = fits
@@ -197,7 +213,31 @@ func _apply_layout() -> void:
 	offset_left = float(panel_margin.x)
 	offset_right = float(panel_margin.x) + float(panel_size.x)
 	offset_top = float(panel_margin.y)
-	offset_bottom = float(panel_margin.y) + float(panel_size.y)
+	offset_bottom = float(panel_margin.y) + _panel_height()
+
+
+## The height the panel is drawn at: tall enough for every row it can show.
+func _panel_height() -> float:
+	return maxf(float(panel_size.y), _full_height)
+
+
+## The column's height with the title and every row showing, plus padding.
+## Measured by filling the rows for a moment, so it follows the fonts actually
+## in use rather than a figure that matched them once.
+func _measure_full_height() -> float:
+	if _column == null:
+		return 0.0
+	var empty_was := _empty.visible
+	_empty.visible = false
+	for row in _rows:
+		row.text = "0"
+		row.visible = true
+	var height := _column.get_combined_minimum_size().y + COLUMN_PADDING.y * 2.0
+	for row in _rows:
+		row.text = ""
+		row.visible = false
+	_empty.visible = empty_was
+	return height
 
 
 ## Redraws from the overlay. Rows already allocated are reused; only their text
