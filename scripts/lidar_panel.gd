@@ -87,7 +87,12 @@ extends Control
 @export var background_color: Color = Color(0.05, 0.06, 0.08, 0.72)
 @export var border_color: Color = Color(0.878431, 0.898039, 0.921569, 0.5)
 @export var text_color: Color = Color(0.878431, 0.898039, 0.921569, 1.0)
-@export var empty_color: Color = Color(0.878431, 0.898039, 0.921569, 0.55)
+## The empty-state line ("Tarama için L"). 80% of the text colour: measured in
+## a real window against the panel's rendered background over the sky
+## (#464A50) that is 5.19:1, and 4.61:1 against a pure white sky - both above
+## the 4.5:1 small text needs. The 55% inherited from the history panel's
+## pattern measured 3.36:1 (docs/design/DESIGN.md).
+@export var empty_color: Color = Color(0.878431, 0.898039, 0.921569, 0.80)
 @export_range(8, 32, 1) var title_font_size: int = 14
 @export_range(8, 32, 1) var row_font_size: int = 13
 

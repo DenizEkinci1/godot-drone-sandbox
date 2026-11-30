@@ -132,6 +132,7 @@ func _initialize() -> void:
 		RenderingServer.get_video_adapter_name() != "",
 		"adapter: %s" % RenderingServer.get_video_adapter_name())
 
+	await _the_empty_state_text_is_readable(panel)
 	await _one_scan_costs_no_frame_too_much(sensor)
 	await _the_boxes_and_the_list_agree(sensor, overlay, panel)
 	_every_row_is_inside_the_panel(panel)
@@ -197,6 +198,69 @@ func _one_scan_costs_no_frame_too_much(sensor: Node) -> void:
 		"at most %d rays in one frame (a slice is %d of %d); worst slice %.3f ms" % [
 			most_rays, per_slice, expected, worst,
 		])
+
+
+## The empty-state line holds 4.5:1 - the WCAG minimum for small text - against
+## the panel's real background, read back from the rendered frame, and against
+## the worst case: the panel's own translucent background over a pure white sky.
+## Run before the first scan, while the panel is empty. The first version drew
+## it at 55% of the text colour: 3.36:1 here.
+func _the_empty_state_text_is_readable(panel: Node) -> void:
+	if panel == null:
+		return
+	var control := panel as Control
+	var empty := panel.get_node_or_null("Column/Empty") as Label
+	_check("the_panel_is_empty_before_the_first_scan",
+		empty != null and empty.is_visible_in_tree(),
+		"empty line visible: %s" % str(empty != null and empty.is_visible_in_tree()))
+	for _index in range(3):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	var image := get_root().get_texture().get_image()
+	var rect := control.get_global_rect()
+	var scale := Vector2(image.get_size()) / Vector2(get_root().size)
+	# The lower part of an empty panel holds no text: it is pure background.
+	var lightest := Color.BLACK
+	for y in range(int(rect.position.y + 80.0), int(rect.end.y - 8.0), 6):
+		for x in range(int(rect.position.x + 12.0), int(rect.end.x - 12.0), 6):
+			var pixel := image.get_pixel(int(x * scale.x), int(y * scale.y))
+			if _luminance(pixel) > _luminance(lightest):
+				lightest = pixel
+	var text: Color = panel.get("empty_color")
+	var rendered := _contrast(_over(text, lightest), lightest)
+	var background: Color = panel.get("background_color")
+	var white_sky := _over(background, Color.WHITE)
+	var worst := _contrast(_over(text, white_sky), white_sky)
+	_evidence["empty_text_contrast"] = {
+		"rendered_background": lightest.to_html(false), "rendered": rendered,
+		"over_white_sky": worst, "alpha": text.a,
+	}
+	_check("the_empty_state_text_is_readable",
+		rendered >= 4.5 and worst >= 4.5,
+		"%.2f:1 on the rendered background #%s, %.2f:1 over a white sky (need 4.5:1)" % [
+			rendered, lightest.to_html(false), worst,
+		])
+
+
+func _over(top: Color, bottom: Color) -> Color:
+	return Color(
+		top.r * top.a + bottom.r * (1.0 - top.a),
+		top.g * top.a + bottom.g * (1.0 - top.a),
+		top.b * top.a + bottom.b * (1.0 - top.a)
+	)
+
+
+func _luminance(colour: Color) -> float:
+	var channels: Array[float] = []
+	for value in [colour.r, colour.g, colour.b]:
+		channels.append(value / 12.92 if value <= 0.03928 else pow((value + 0.055) / 1.055, 2.4))
+	return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+func _contrast(a: Color, b: Color) -> float:
+	var la := _luminance(a)
+	var lb := _luminance(b)
+	return (maxf(la, lb) + 0.05) / (minf(la, lb) + 0.05)
 
 
 ## What is drawn and what is listed come from one detection.
