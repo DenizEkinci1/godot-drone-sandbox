@@ -14,7 +14,15 @@ extends Control
 ## length of a session is churn with nothing to show for it.
 ##
 ## Placed top left, under the speed and altitude readout, which ends at y = 90:
-## at a (20, 98) margin, 484x208, so x = 20..504, y = 98..306 in 1280x720.
+## at a (20, 98) margin, 402x208, so x = 20..422, y = 98..306 in 1280x720.
+##
+## 402 wide so it stays clear of the settings menu, which opens centred - 420
+## wide, x = 430..850 at 1280x720. At 484 it reached x = 504 and the open menu
+## sat on its corner (74 x 51 px); the project's own rule, held by
+## final_polish_scenario, is that nothing meets the open menu at the design
+## size unless the user accepted it by name, and the user chose to narrow this
+## panel rather than accept it or hide it. The widest row measured is 276 px,
+## inside a 382 px column.
 ##
 ## Not at the bottom right, where it first was. The bottom band of the screen
 ## belongs to two things already: the control hint on the left, and the
@@ -27,7 +35,7 @@ extends Control
 ##
 ## It hides itself rather than overlap: when the window is too narrow to keep
 ## it clear of the right-hand column (484-wide panels at a 20 px margin), or too
-## short to keep it above that bottom band - shown from 1016 x 424.
+## short to keep it above that bottom band - shown from 934 x 424.
 ##
 ## Its height is MEASURED, not chosen: the title and all MAX_ROWS rows, laid out
 ## at their real font sizes, plus the column's padding - 208 px today. The
@@ -56,7 +64,7 @@ extends Control
 
 ## Width, and a floor on the height: the panel is drawn at least as tall as
 ## its content measures (_measure_full_height), whatever this says.
-@export var panel_size: Vector2i = Vector2i(484, 160):
+@export var panel_size: Vector2i = Vector2i(402, 160):
 	set(value):
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
 		_apply_layout()

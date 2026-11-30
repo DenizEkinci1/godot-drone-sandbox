@@ -41,12 +41,6 @@ const DEFAULT_EVIDENCE_NAME := "LIDAR-E2E.json"
 const DEFAULT_RESULT_LABEL := "LIDAR_SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/lidar_scenario.gd"
 
-## Frame budget for the scanner's own slice, on the single scan measured first
-## in the run: 1.1 to 1.7 ms per slice (records 26, 44, 46). 2.0 ms leaves room
-## without letting a whole-scan-per-frame regression through. Slices measured
-## later, while the key is held, run 2-5 ms in an unfocused window (record 49);
-## those are bounded by the frame budget below, not by this one.
-const MAX_SLICE_MILLISECONDS := 2.0
 
 ## Kriter 12: the worst main-thread frame the LiDAR causes while the key is
 ## held. Measured 2.7-4.6 ms with detection on a worker and 7.1-9.1 ms with it
@@ -65,7 +59,7 @@ const MISSED_FRAME_FACTOR := 1.5
 
 ## Window sizes the layout is checked at: the design size, the band the
 ## first two versions overlapped in, and both sides of each threshold the panel
-## now shows from - 1016 wide (20 + 484 + 512 for the right-hand column) and
+## now shows from - 934 wide (20 + 402 + 512 for the right-hand column) and
 ## 424 tall (98 + 208 for the measured panel + 118 for the landing offer's
 ## band). All even: on a 2x
 ## (Retina) display a window is sized in points, so an odd pixel size is
@@ -73,14 +67,15 @@ const MISSED_FRAME_FACTOR := 1.5
 const WINDOW_SIZES: Array[Vector2i] = [
 	Vector2i(1280, 720), Vector2i(1280, 700), Vector2i(1280, 656),
 	Vector2i(1280, 430), Vector2i(1280, 424), Vector2i(1280, 422),
-	Vector2i(1100, 720), Vector2i(1016, 720), Vector2i(1014, 720), Vector2i(900, 720),
+	Vector2i(1100, 720), Vector2i(934, 720), Vector2i(932, 720), Vector2i(900, 720),
 ]
 const DESIGN_SIZE := Vector2i(1280, 720)
-const PANEL_SHOWS_FROM := Vector2i(1016, 424)
+const PANEL_SHOWS_FROM := Vector2i(934, 424)
 ## A size where the open settings menu and the panel do share pixels, so the
-## check that the menu covers the panel is not vacuous: measured 74 x 63 px of
-## overlap at 1280 x 600 (review finding R3-02).
-const MENU_OVERLAP_SIZE := Vector2i(1280, 600)
+## check that the menu covers the panel is not vacuous. The menu is 420 wide
+## and centred, so it reaches the 402-wide panel below 1264 px; at 1100 x 720
+## it starts at x = 340 (review finding R3-02).
+const MENU_OVERLAP_SIZE := Vector2i(1100, 720)
 ## The landing offer at each size: the three pads the review measured with,
 ## and the widest offer there can be.
 const OFFERED_PADS: Array = [[1, 2, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9]]
@@ -160,19 +155,23 @@ func _one_scan_costs_no_frame_too_much(sensor: Node) -> void:
 		frames += 1
 		_collect_slice(sensor, slices)
 	var worst := 0.0
+	var most_rays := 0
 	var total_rays := 0
 	var milliseconds: Array[float] = []
 	for frame in slices:
 		var cost: Dictionary = slices[frame]
 		worst = maxf(worst, float(cost["microseconds"]) / 1000.0)
 		milliseconds.append(float(cost["microseconds"]) / 1000.0)
+		most_rays = maxi(most_rays, int(cost["rays"]))
 		total_rays += int(cost["rays"])
 	var expected: int = int(sensor.columns) * int(sensor.rows)
+	var per_slice: int = int(ceil(float(int(sensor.columns)) / float(int(sensor.scan_frames)))) \
+		* int(sensor.rows)
 	_evidence["slice_milliseconds"] = milliseconds
 	_evidence["worst_slice_milliseconds"] = worst
+	_evidence["most_rays_in_one_slice"] = most_rays
 	_evidence["slices_per_scan"] = slices.size()
 	_evidence["rays_per_scan"] = int(sensor.call("get_last_ray_count"))
-	_evidence["frame_budget_milliseconds"] = MAX_SLICE_MILLISECONDS
 
 	_check("a_scan_is_spread_over_its_frames",
 		slices.size() == int(sensor.scan_frames),
@@ -187,9 +186,17 @@ func _one_scan_costs_no_frame_too_much(sensor: Node) -> void:
 			int(sensor.call("get_last_ray_count")), total_rays,
 			int(sensor.columns), int(sensor.rows),
 		])
+	# Counted in RAYS, not milliseconds. The regression this guards is a whole
+	# scan cast in one frame, which is six slices' worth of rays whatever the
+	# machine's speed. A time limit here was the withdrawn Kriter 5 (2.0 ms, a
+	# figure never grounded in a project rule); slice time swings 2-5x with
+	# this machine's state (record 49) and failed one run at 2.079 ms while the
+	# real budget, Kriter 12's worst LiDAR frame, held. Time is still recorded.
 	_check("no_single_frame_pays_for_the_whole_scan",
-		worst <= MAX_SLICE_MILLISECONDS,
-		"worst slice %.3f ms against a %.1f ms budget" % [worst, MAX_SLICE_MILLISECONDS])
+		most_rays <= per_slice and most_rays * 2 <= expected,
+		"at most %d rays in one frame (a slice is %d of %d); worst slice %.3f ms" % [
+			most_rays, per_slice, expected, worst,
+		])
 
 
 ## What is drawn and what is listed come from one detection.
@@ -254,6 +261,11 @@ func _every_row_is_inside_the_panel(panel: Node) -> void:
 			shown += 1
 			if not box.encloses(label.get_global_rect()):
 				outside.append("%s %s" % [label.text.substr(0, 3), str(label.get_global_rect())])
+			# The text itself, not just the label's box: a label does not clip,
+			# so text wider than its row runs past the panel's edge.
+			elif label.get_minimum_size().x > label.size.x:
+				outside.append("%s text %.0f px in a %.0f px row" % [
+					label.text.substr(0, 3), label.get_minimum_size().x, label.size.x])
 	_evidence["panel_rect"] = [box.position.x, box.position.y, box.size.x, box.size.y]
 	_evidence["panel_rows_outside_the_box"] = outside
 	_check("every_row_is_inside_the_panel",
@@ -274,6 +286,16 @@ func _the_open_menu_covers_the_panel(main: Node) -> void:
 		_check("the_open_menu_covers_the_panel", false, "panel %s, menu %s" % [str(panel), str(menu)])
 		return
 	var original := DisplayServer.window_get_size()
+	# At the design size the open menu must not meet the panel at all: that is
+	# the project's rule (final_polish_scenario), and the reason it is 402 wide.
+	menu.call("set_open", true)
+	await process_frame
+	await process_frame
+	var at_design := panel.get_global_rect().intersection(menu.get_global_rect())
+	var design_clear := get_root().size == DESIGN_SIZE and panel.is_visible_in_tree() \
+		and (at_design.size.x <= 0.0 or at_design.size.y <= 0.0)
+	menu.call("set_open", false)
+	await process_frame
 	DisplayServer.window_set_size(MENU_OVERLAP_SIZE)
 	var waited := 0
 	while waited < 60 and get_root().size != MENU_OVERLAP_SIZE:
@@ -305,6 +327,11 @@ func _the_open_menu_covers_the_panel(main: Node) -> void:
 	while restore < 60 and get_root().size != original:
 		await process_frame
 		restore += 1
+	_check("the_open_menu_misses_the_panel_at_the_design_size", design_clear,
+		"shared %s at %dx%d; panel %s, menu at %dx%d centred" % [
+			str(at_design.size), DESIGN_SIZE.x, DESIGN_SIZE.y,
+			str(panel.get_global_rect()), int(menu.size.x), int(menu.size.y),
+		])
 	_check("the_open_menu_overlaps_the_panel_at_the_tested_size", overlapping,
 		"%s shared at %dx%d" % [str(shared.size), MENU_OVERLAP_SIZE.x, MENU_OVERLAP_SIZE.y])
 	_check("the_open_menu_covers_the_panel", under,
