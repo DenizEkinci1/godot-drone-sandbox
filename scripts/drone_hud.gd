@@ -5,7 +5,7 @@ extends CanvasLayer
 ## The HUD only reports. Every number comes from the drone controller, which
 ## stays the single authority over the flight state.
 
-const CONTROL_HINT := "W A S D  move     Q / E  climb / descend     Shift  boost     Mouse  look     R  reset to helipad     Esc  free the cursor"
+const CONTROL_HINT := "W A S D  move     Q / E  climb / descend     Shift  boost     Mouse  look     R  reset to helipad     L  LiDAR scan     Esc  free the cursor"
 
 @onready var _readout: Label = $Readout
 @onready var _hint: Label = $Hint

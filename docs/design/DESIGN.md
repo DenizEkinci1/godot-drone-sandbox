@@ -65,7 +65,7 @@ y:  16  Hız/irtifa (300×74)          FPV paneli (484×274)
     98  LiDAR paneli (402×208)       298 Tespit geçmişi (484×190)
                                        
    610        [ iniş teklifi / durum satırı: ortada, alttan 64 px ]
-   676  ipucu satırı (x 20–900)
+   676  ipucu satırı (x 20–991; genişliği metnine göre büyür)
             ayar menüsü: 420×210, ekranın ortasında (x 430–850, y 255–465)
 ```
 
