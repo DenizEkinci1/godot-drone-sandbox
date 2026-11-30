@@ -259,13 +259,11 @@ func _every_row_is_inside_the_panel(panel: Node) -> void:
 			if label == null or not label.is_visible_in_tree():
 				continue
 			shown += 1
+			# This covers the text as well as the row: a Label in a container is
+			# never laid out narrower than its text, so text too wide for the
+			# panel widens the label's own box past the panel's edge.
 			if not box.encloses(label.get_global_rect()):
 				outside.append("%s %s" % [label.text.substr(0, 3), str(label.get_global_rect())])
-			# The text itself, not just the label's box: a label does not clip,
-			# so text wider than its row runs past the panel's edge.
-			elif label.get_minimum_size().x > label.size.x:
-				outside.append("%s text %.0f px in a %.0f px row" % [
-					label.text.substr(0, 3), label.get_minimum_size().x, label.size.x])
 	_evidence["panel_rect"] = [box.position.x, box.position.y, box.size.x, box.size.y]
 	_evidence["panel_rows_outside_the_box"] = outside
 	_check("every_row_is_inside_the_panel",
@@ -591,6 +589,7 @@ func _the_panel_clears_the_bottom_band_at_every_size(main: Node) -> void:
 		if panel.visible != expect_shown:
 			shown_as_designed = false
 		for pads in OFFERED_PADS:
+			var drift := await _return_to_probe_pose(main)
 			var line := await _raise_offer(autopilot, offer_hud, rig, ground_pad, pads)
 			var rects := _hud_panel_rects(main)
 			var banner_on_screen := false
@@ -605,6 +604,7 @@ func _the_panel_clears_the_bottom_band_at_every_size(main: Node) -> void:
 			results["%dx%d, %d pads" % [size.x, size.y, pads.size()]] = {
 				"window": [actual.x, actual.y], "panel_visible": panel.visible,
 				"offer": line, "offer_box_listed": banner_on_screen, "collisions": collisions,
+				"yaw_drift_degrees": drift,
 			}
 	autopilot.call("report_detections", [])
 	DisplayServer.window_set_size(original)
@@ -619,6 +619,30 @@ func _the_panel_clears_the_bottom_band_at_every_size(main: Node) -> void:
 	_check("the_lidar_panel_overlaps_nothing_at_any_size", clear, str(results))
 	_check("the_lidar_panel_shows_only_where_it_fits", shown_as_designed,
 		"shown from %dx%d | %s" % [PANEL_SHOWS_FROM.x, PANEL_SHOWS_FROM.y, str(results)])
+
+
+## Puts the drone back where this gate measures from and returns how far it
+## had turned since, in degrees.
+##
+## The gate owns the pose it measures at. The cursor is captured while the game
+## runs, and real mouse motion turns the drone (session_controller.gd ->
+## apply_look) - a window resized under the cursor, or a hand on the mouse
+## during a long suite, turned the ground pad out of the FPV view and left the
+## offer empty from 1100x720 on (record 67). The drift is recorded so that
+## explanation is measured rather than assumed.
+func _return_to_probe_pose(main: Node) -> float:
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var drift := rad_to_deg(wrapf(drone.rotation.y, -PI, PI))
+	drone.global_position = PROBE_POSITION
+	drone.rotation = Vector3.ZERO
+	drone.velocity = Vector3.ZERO
+	# Physics frames for the body, then render frames so the FPV camera, which
+	# is posed in the rig's _process, has caught up before the box is projected.
+	await physics_frame
+	await physics_frame
+	await process_frame
+	await process_frame
+	return drift
 
 
 ## Hands the autopilot one detection per pad number, all on the ground pad's
