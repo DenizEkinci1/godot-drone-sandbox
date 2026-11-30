@@ -3,7 +3,7 @@
 Bu belge yeni bir tasarım yönü değildir. Drone simülatörünün HUD'unda kodda
 zaten tanımlı olan görsel dili ve yerleşim kurallarını yazar, böylece yeni bir
 panel onu tahmin ederek değil buradan okuyarak eklenir. Kaynak: Faz 1 (LiDAR),
-Karar 11 (kullanıcı: "hafif arayüz kapanışı"). Bu fazdaki yerleşim hatalarının
+plan v10 bölümü (kullanıcı kararı: "hafif arayüz kapanışı"). Bu fazdaki yerleşim hatalarının
 çoğu aşağıdaki kurallardan biri yazılı olmadığı için yaşandı; her kuralın
 yanında bedelinin ödendiği bulgu var.
 
@@ -33,10 +33,13 @@ kullanır. Değerler Godot `Color(r, g, b, a)` olarak; hex yalnızca okumak içi
 | İstem (cevap bekleyen) | `Color(1.0, 0.847059, 0.360784)` | #FFD85C | iniş teklifi |
 | Uyarı | `Color(1.0, 0.541176, 0.396078)` | #FF8A65 | iniş iptal edildi |
 | Dünyadaki LiDAR kutuları | `Color(0.35, 0.85, 1.0, 0.9)` | #59D9FF %90 | tel kafes kutular (gölgesiz) |
+| Tespit kutusu ve etiketi | `Color(1.0, 0.290196, 0.290196)` (kutu %95) | #FF4A4A | FPV görüntüsündeki helipad tespitleri (18 px) |
+| Bağlantı yok yazısı | `Color(0.9, 0.9, 0.9, 0.9)` | #E6E6E6 %90 | FPV görüntüsündeki "Sinyal yok" |
 | Metin dış çizgisi | `Color(0, 0, 0, 0.75)`, kalınlık 5 | #000000 %75 | zeminsiz, dünyanın üstündeki yazılar |
 
 Kural: dünyanın üstüne zeminsiz yazı konmaz; ya panel zemini ya da dış çizgi
-vardır.
+vardır. (Bilinen sapma: FPV görüntüsündeki tespit etiketleri ikisini de taşımaz;
+aşağıya bakın.)
 
 ## Tipografi
 
@@ -47,9 +50,11 @@ vardır.
 
 ## Boşluk ve biçim
 
-- Ekran kenarından 20 px.
+- Ekran kenarından yatayda 20 px, dikeyde 16 px (gösterge ve FPV paneli üstten,
+  ipucu alttan 16 px).
 - Üst üste paneller arasında 8 px.
-- Panel içi dolgu yatay 10 px, dikey 6 px; kenarlık 1 px (teklif ve modal 2 px).
+- Panel içi dolgu yatay 10 px, dikey 6 px; kenarlık 1 px (FPV paneli, iniş
+  teklifi ve ayar menüsü 2 px).
 - Köşe yuvarlaklığı yok, gölge yok.
 
 ## Yerleşim (1280×720 tasarım boyutu)
@@ -70,7 +75,8 @@ y:  16  Hız/irtifa (300×74)          FPV paneli (484×274)
   ortalanır ve genişliği metnine göre büyür (pist sayısıyla); onun altına ya da
   üstüne panel konmaz. (R2-01: sağ alttaki LiDAR paneli pist tuşlarını örtüyordu.)
 - **Ayar menüsü** ortada bir modaldır ve sahnede panellerden SONRA gelir, böylece
-  açıkken hepsinin üstüne çizilir. Tasarım boyutunda açık menüyle kasıtsız çakışma
+  açıkken panellerin üstüne çizilir (iniş satırı istisna; aşağıdaki bilinen
+  sapmalara bakın). Tasarım boyutunda açık menüyle kasıtsız çakışma
   olmaz; kabul edilmiş çakışmalar adıyla listelenir (`tests/final_polish_scenario.gd`
   `INTENDED_OVERLAPS`: FPV paneli, geçmiş paneli ve tespit kutusu katmanı - kullanıcı
   kararı). (Kayıt #62: 484 px'lik LiDAR paneli menüyle 74×51 px çakışıyordu; panel
@@ -114,11 +120,25 @@ değildir.
   zemini parlak gökyüzünün önünde). Ölçülen (1280×720, gerçek render): panel
   zemini #464A50; satır metni 7,04:1; LiDAR panelinin boş durum yazısı %80 ile
   5,19:1 (saf beyaz gökyüzü önünde 4,61:1).
-- **Bilinen sapma:** tespit geçmişi panelinin boş durum yazısı ("Henüz tespit
-  yok") metin renginin %55'idir, aynı zemine karşı 3,36:1. Önceki fazdan gelir; bu
-  fazda değiştirilmedi.
+- Tespit geçmişi panelinin boş durum yazısı 3,36:1'dir; aşağıdaki bilinen
+  sapmalara bakın.
 - Bütün HUD eylemleri klavyeyle yapılır (tuşlar README'de); paneller fareyle
   etkileşmez, odak almaz.
+
+## Bilinen sapmalar
+
+Önceki fazlardan gelir; bu belge yazıldığında vardı ve bu fazda değiştirilmedi.
+Yeni panel bunları örnek almaz.
+
+- **Tespit geçmişi paneli sabit yüksekliklidir** (484×190) ve satır sayısını bu
+  yükseklikten türetir; "boyunu içeriğinden ölçer" kuralından önce yazıldı.
+- **Tespit geçmişi panelinin boş durum yazısı** ("Henüz tespit yok") metin
+  renginin %55'idir: panel zemini gökyüzünün önündeyken 3,36:1, 4,5:1'in altında.
+- **FPV görüntüsündeki tespit etiketleri** (kırmızı, 18 px) zeminsiz ve dış
+  çizgisizdir; kamera görüntüsünün üstüne doğrudan yazılır.
+- **İniş satırı sahnede ayar menüsünden sonra gelir** (`AutoLandingHud`), yani
+  menü açıkken onun altında değil üstünde kalır. 1280×720'de ikisi kesişmez
+  (satır y ≥ 610, menü y 255–465), bu yüzden bugün görünür bir etkisi yok.
 
 ## Token dosyaları
 
@@ -138,5 +158,8 @@ değildir.
 
 ## Sürüm
 
-- v1 (Faz 1, LiDAR, Karar 11): ilk yazım; mevcut HUD dili + bu fazın yerleşim
+- v1 (Faz 1, LiDAR, plan v10): ilk yazım; mevcut HUD dili + bu fazın yerleşim
   dersleri (R2-01, R3-01, R3-02, kayıt #62) + boş durum kontrastı (Adım 13).
+- v1.1 (plan v13, inceleme tur 7 / R7-01): dikey kenar 16 px, FPV kenarlığı 2 px,
+  tespit renkleri tabloya eklendi, önceki fazlardan gelen dört sapma adıyla
+  listelendi.

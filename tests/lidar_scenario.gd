@@ -226,7 +226,11 @@ func _the_empty_state_text_is_readable(panel: Node) -> void:
 			var pixel := image.get_pixel(int(x * scale.x), int(y * scale.y))
 			if _luminance(pixel) > _luminance(lightest):
 				lightest = pixel
-	var text: Color = panel.get("empty_color")
+	# The colour the label is actually drawn in, not the panel's export: if the
+	# two ever drifted apart, the export would describe text nobody sees
+	# (review finding R7-02).
+	var text: Color = empty.get_theme_color("font_color") if empty != null \
+		else Color(1, 1, 1, 0)
 	var rendered := _contrast(_over(text, lightest), lightest)
 	var background: Color = panel.get("background_color")
 	var white_sky := _over(background, Color.WHITE)
