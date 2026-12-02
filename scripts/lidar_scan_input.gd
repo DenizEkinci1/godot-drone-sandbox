@@ -57,7 +57,7 @@ func _process(_delta: float) -> void:
 	var held_msec := Time.get_ticks_msec() - _pressed_at_msec
 	if float(held_msec) / 1000.0 >= hold_threshold_seconds:
 		_hold_engaged = true
-		_sensor.call("set_continuous", true)
+		_sensor.call("set_key_scan", true)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -94,7 +94,7 @@ func _end_press() -> void:
 	_pressed_at_msec = -1
 	if _hold_engaged:
 		_hold_engaged = false
-		_sensor.call("set_continuous", false)
+		_sensor.call("set_key_scan", false)
 
 
 ## True while the settings menu is covering the screen.

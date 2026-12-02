@@ -84,7 +84,8 @@ var _rays_this_scan: int = 0
 var _slices_this_scan: int = 0
 var _last_scan_slices: int = 0
 var _pending_scans: int = 0
-var _continuous: bool = false
+var _key_scan: bool = false
+var _landing_scan: bool = false
 var _completed_scans: int = 0
 var _excluded: Array[RID] = []
 var _last_slice_rays: int = 0
@@ -114,20 +115,40 @@ func request_scan() -> void:
 	_pending_scans = mini(_pending_scans + 1, MAX_PENDING_SCANS)
 
 
-## Keep scanning until told otherwise. The scan in flight is finished either
-## way; turning this off never truncates a cloud mid-sweep.
-func set_continuous(enabled: bool) -> void:
-	_continuous = enabled
+## Continuous scanning has two independent owners, and the sensor scans while
+## EITHER wants it. The player holds the scan key; the autopilot scans for the
+## whole of an automatic landing, to check the landing zone. One flag shared by
+## both would let a released key stop the landing's own scanning, or a finished
+## landing stop a scan the player is still holding. Turning an owner's request
+## off never truncates the scan in flight.
+
+## The player's request: true while the scan key is held.
+func set_key_scan(enabled: bool) -> void:
+	_key_scan = enabled
 
 
+## The autopilot's request: true while an automatic landing runs.
+func set_landing_scan(enabled: bool) -> void:
+	_landing_scan = enabled
+
+
+func is_key_scan() -> bool:
+	return _key_scan
+
+
+func is_landing_scan() -> bool:
+	return _landing_scan
+
+
+## Whether anyone is asking for continuous scanning.
 func is_continuous() -> bool:
-	return _continuous
+	return _key_scan or _landing_scan
 
 
 ## True while a scan is actually being swept or is queued to start on the next
 ## physics frame.
 func is_scanning() -> bool:
-	return _continuous or _pending_scans > 0 or _cursor > 0
+	return is_continuous() or _pending_scans > 0 or _cursor > 0
 
 
 ## How many rays the last completed scan actually cast. This is the number a
