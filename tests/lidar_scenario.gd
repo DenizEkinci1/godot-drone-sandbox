@@ -34,6 +34,7 @@ extends SceneTree
 ## and nothing is written, so a caller cannot place evidence outside
 ## test-output/ by accident or otherwise.
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EVIDENCE_DIR := "res://test-output"
 ## This phase's own artifact. A borrowing caller passes
 ## `-- --evidence-name <name>.json` rather than overwriting it.
@@ -99,7 +100,7 @@ func _initialize() -> void:
 		quit(2)
 		return
 
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await process_frame
 	await process_frame

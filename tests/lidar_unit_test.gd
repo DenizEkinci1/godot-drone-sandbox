@@ -28,6 +28,7 @@ extends SceneTree
 ## points' labels. The detector never sees them: a detector reading colliders
 ## would be reporting the scene graph rather than the sensor.
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const DetectorScript := preload("res://scripts/lidar_cluster_detector.gd")
 
 ## The pose the measured figures in the plan were taken at. Fixed rather than
@@ -94,7 +95,7 @@ var _checks := 0
 
 
 func _initialize() -> void:
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await physics_frame
 	await physics_frame

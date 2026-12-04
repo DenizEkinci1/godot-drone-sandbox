@@ -27,6 +27,7 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EVIDENCE_DIR := "res://test-output"
 ## Default artifact name. The helipad-detection-bridge contract binds
 ## test-output/E2E1.json and reproduces it with this script's plain
@@ -147,7 +148,7 @@ func _run() -> void:
 		% [service_dir.c_escape(), SERVICE_HOST, SERVICE_PORT]
 	)
 
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await physics_frame
 	await process_frame

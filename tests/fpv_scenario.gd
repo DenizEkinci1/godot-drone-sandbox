@@ -10,6 +10,7 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const DEFAULT_EVIDENCE_NAME := "E2E1.json"
 const DEFAULT_SCENARIO_ID := "E2E1"
 const DEFAULT_RESULT_LABEL := "FPV_SCENARIO"
@@ -103,7 +104,7 @@ func _run() -> void:
 	root.size = configured
 	_evidence["screen_size"] = [configured.x, configured.y]
 
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await physics_frame
 	await process_frame

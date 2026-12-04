@@ -18,6 +18,7 @@ extends SceneTree
 ## The service's own end of the contract is proven separately, over real HTTP,
 ## by services/helipad-detector/tests/e2e_live_service.py.
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EVIDENCE_PATH := "res://test-output/MULTI-TARGET-E2E1.json"
 const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 const HudScript := preload("res://scripts/auto_landing_hud.gd")
@@ -68,7 +69,7 @@ func _run() -> void:
 		_finish()
 		return
 
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await physics_frame
 	await process_frame

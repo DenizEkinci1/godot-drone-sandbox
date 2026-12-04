@@ -23,6 +23,7 @@ extends SceneTree
 ##
 ##   bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const DEFAULT_EVIDENCE_NAME := "AUTO-LANDING-E2E1.json"
 const DEFAULT_SCENARIO_ID := "E2E1"
 const DEFAULT_RESULT_LABEL := "AUTO_LANDING_SCENARIO"
@@ -134,7 +135,7 @@ func _run() -> void:
 		_finish()
 		return
 
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await physics_frame
 	await process_frame

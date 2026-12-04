@@ -12,6 +12,7 @@ extends SceneTree
 # The global class_name registry is built by the editor and is not available to
 # a plain `--script` run, so the controller type is preloaded explicitly here.
 const DroneScript := preload("res://scripts/drone_controller.gd")
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 
 const MOVEMENT_ACTIONS: Array[String] = [
 	"move_forward", "move_back", "move_left", "move_right",
@@ -88,7 +89,7 @@ func _run() -> void:
 		quit(1)
 		return
 
-	var main := (load(main_scene_path) as PackedScene).instantiate()
+	var main := ShippedScene.instantiate(main_scene_path)
 	root.add_child(main)
 	await physics_frame
 

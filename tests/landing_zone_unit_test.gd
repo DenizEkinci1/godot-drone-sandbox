@@ -10,6 +10,9 @@ extends SceneTree
 ## a window - real landings flown to touchdown and the frame cost - belongs to
 ## tests/landing_zone_scenario.gd.
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
+const SettingsStoreScript := preload("res://scripts/settings_store.gd")
+
 ## The pose the plan's discovery measured from.
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 
@@ -28,11 +31,12 @@ var _checks := 0
 
 
 func _initialize() -> void:
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await physics_frame
 	await physics_frame
 
+	_the_scene_is_loaded_without_the_players_settings(main)
 	await _the_landing_scans_on_its_own(main)
 	await _a_released_key_does_not_stop_the_landing_scan(main)
 	await _a_finished_landing_does_not_stop_a_held_key(main)
@@ -42,6 +46,41 @@ func _initialize() -> void:
 	await _the_monitor_judges_only_during_a_landing(main)
 
 	_finish()
+
+
+## Kriter 12: the scene a test loads reads the tests' own settings file, never
+## the player's, and that file is reset on every load. A player who picked a
+## 640x360 feed once failed a check written for the default 320x180 one (Faz 2,
+## record 105).
+func _the_scene_is_loaded_without_the_players_settings(main: Node) -> void:
+	var stores := ShippedScene.settings_stores(main)
+	var redirected := stores.size() == 1
+	for store in stores:
+		redirected = redirected and str(store.get("settings_path")) == ShippedScene.SETTINGS_PATH
+	_check("the_test_scene_reads_the_tests_own_settings", redirected,
+		"%d store(s), path %s" % [
+			stores.size(), str(stores[0].get("settings_path")) if not stores.is_empty() else "-",
+		])
+	var defaults: bool = not stores.is_empty() \
+		and stores[0].call("get_fpv_resolution") == SettingsStoreScript.DEFAULT_RESOLUTION \
+		and is_equal_approx(float(stores[0].call("get_detection_interval")),
+			SettingsStoreScript.DEFAULT_INTERVAL_SECONDS)
+	_check("the_test_scene_starts_from_the_default_settings", defaults,
+		"feed %s, interval %s" % [
+			str(stores[0].call("get_fpv_resolution")) if not stores.is_empty() else "-",
+			str(stores[0].call("get_detection_interval")) if not stores.is_empty() else "-",
+		])
+	# What one test saves must not reach the next: seed the tests' file with a
+	# non-default feed, load again, and the file is gone before anything reads it.
+	var file := ConfigFile.new()
+	file.set_value("fpv", "resolution", Vector2i(640, 360))
+	file.save(ShippedScene.SETTINGS_PATH)
+	var seeded := FileAccess.file_exists(ShippedScene.SETTINGS_PATH)
+	var second := ShippedScene.instantiate()
+	var reset := not FileAccess.file_exists(ShippedScene.SETTINGS_PATH)
+	second.free()
+	_check("each_load_resets_the_tests_settings", seeded and reset,
+		"seeded %s, gone after the next load %s" % [str(seeded), str(reset)])
 
 
 ## Kriter 7, first half: the landing's request alone keeps the sensor scanning,

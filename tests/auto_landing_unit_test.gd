@@ -14,6 +14,7 @@ extends SceneTree
 # The global class_name registry is built by the editor and is not available to
 # a plain `--script` run, so every type is preloaded explicitly (matching the
 # established pattern across this repository's other gates).
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EstimatorScript := preload("res://scripts/landing_target_estimator.gd")
 const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 const HudScript := preload("res://scripts/auto_landing_hud.gd")
@@ -151,7 +152,7 @@ func _check(name: String, passed: bool, detail: String) -> void:
 ## Builds the shipped scene with an estimator wired to the real drone, and
 ## returns [scene, estimator, drone, rig, helipad].
 func _scene_with_estimator() -> Array:
-	var scene := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var scene := ShippedScene.instantiate()
 	root.add_child(scene)
 	await process_frame
 	await process_frame
@@ -1012,7 +1013,7 @@ func _landings_succeed_from_a_spread_of_starts() -> void:
 ## The shipped scene's own nodes, not test-built copies. A landing that only
 ## works when the test assembles it is not a feature the player has.
 func _shipped_scene() -> Array:
-	var scene := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var scene := ShippedScene.instantiate()
 	root.add_child(scene)
 	for _frame in range(4):
 		await process_frame

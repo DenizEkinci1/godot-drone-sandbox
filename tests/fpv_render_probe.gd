@@ -18,6 +18,7 @@ extends SceneTree
 ## IEND its last. "Produces a valid PNG buffer" is therefore checked, not
 ## claimed.
 
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const PNG_SIGNATURE: Array[int] = [137, 80, 78, 71, 13, 10, 26, 10]
 const EVIDENCE_DIR := "res://test-output"
 ## Default artifact name. The godot-drone-fpv contract binds
@@ -145,7 +146,7 @@ func _run() -> void:
 	_evidence["display_server"] = DisplayServer.get_name()
 	_evidence["video_adapter"] = RenderingServer.get_video_adapter_name()
 
-	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var main := ShippedScene.instantiate()
 	root.add_child(main)
 	await process_frame
 
