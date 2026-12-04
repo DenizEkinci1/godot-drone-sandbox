@@ -17,6 +17,12 @@ const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 ## headless frames. tests/lidar_unit_test.gd asserts the shipped value.
 const TEST_HOLD_THRESHOLD := 0.01
 
+## The four pads and the car-sized box the plan's discovery measured with.
+const PADS: Array[String] = ["Helipad", "HelipadRoofLow", "HelipadRoofMid", "HelipadRoofHigh"]
+const CAR_SIZE := Vector3(1.8, 1.5, 4.2)
+## Where the trial obstacle stands: inside the zone, clear of the drone's spawn.
+const OFFSET := Vector3(3.5, 0.0, 0.0)
+
 var _failures: Array[String] = []
 var _checks := 0
 
@@ -30,6 +36,10 @@ func _initialize() -> void:
 	await _the_landing_scans_on_its_own(main)
 	await _a_released_key_does_not_stop_the_landing_scan(main)
 	await _a_finished_landing_does_not_stop_a_held_key(main)
+	await _the_zone_rule_holds_at_its_boundaries(main)
+	await _the_deck_is_measured_from_the_cloud(main)
+	await _real_scans_of_the_four_pads(main)
+	await _the_monitor_judges_only_during_a_landing(main)
 
 	_finish()
 
@@ -116,6 +126,129 @@ func _a_finished_landing_does_not_stop_a_held_key(main: Node) -> void:
 		"scanning = %s" % str(sensor.call("is_scanning")))
 
 
+## Kriter 5: the zone rule at each of its edges, on exact clouds. A deck of
+## points every metre out to 6 m at y = 0.2, plus a probe of n points.
+func _the_zone_rule_holds_at_its_boundaries(main: Node) -> void:
+	var monitor := main.get_node("LandingZoneMonitor")
+	var centre := Vector3(0.0, 0.2, 0.0)
+	var empty: Dictionary = monitor.call("assess", _deck(centre, 6.0), centre)
+	_check("an_empty_deck_is_judged_clear",
+		bool(empty["judged"]) and not bool(empty["obstructed"]) and int(empty["obstacle_points"]) == 0
+			and is_equal_approx(float(empty["deck"]), 0.2),
+		"deck %.2f, %d above, obstructed %s" % [
+			float(empty["deck"]), int(empty["obstacle_points"]), str(empty["obstructed"])])
+	var cases := [
+		["four_points_7_9_m_out_and_0_31_m_up_are_an_obstacle", 7.9, 0.31, 4, true],
+		["four_points_8_1_m_out_are_outside_the_zone", 8.1, 0.31, 4, false],
+		["four_points_0_29_m_up_are_not_high_enough", 2.0, 0.29, 4, false],
+		["three_points_are_not_enough", 2.0, 0.31, 3, false],
+		["four_points_are_enough", 2.0, 0.31, 4, true],
+	]
+	for case in cases:
+		var cloud := _deck(centre, 6.0)
+		for index in range(int(case[3])):
+			cloud.append(centre + Vector3(float(case[1]), float(case[2]), float(index) * 0.01))
+		var verdict: Dictionary = monitor.call("assess", cloud, centre)
+		_check(str(case[0]), bool(verdict["obstructed"]) == bool(case[4]),
+			"%d above the deck, obstructed %s (expected %s)" % [
+				int(verdict["obstacle_points"]), str(verdict["obstructed"]), str(case[4])])
+	await process_frame
+
+
+## Kriter 11: the deck comes from the cloud, not from the target's height.
+func _the_deck_is_measured_from_the_cloud(main: Node) -> void:
+	var monitor := main.get_node("LandingZoneMonitor")
+	var deck := Vector3(0.0, 0.2, 0.0)
+	# The target on a car's roof, 1.5 m above the deck: the car is still seen.
+	var cloud := _deck(deck, 6.0)
+	for x in range(-1, 2):
+		for z in range(-2, 3):
+			cloud.append(deck + Vector3(float(x) * 0.8, 1.5, float(z) * 0.9))
+	var on_roof: Dictionary = monitor.call("assess", cloud, deck + Vector3(0.0, 1.5, 0.0))
+	_check("a_target_on_an_obstacles_roof_still_sees_the_obstacle",
+		bool(on_roof["obstructed"]) and is_equal_approx(float(on_roof["deck"]), 0.2),
+		"deck %.2f, %d above, obstructed %s" % [
+			float(on_roof["deck"]), int(on_roof["obstacle_points"]), str(on_roof["obstructed"])])
+	# A roof pad: the street 12 m below shows inside 8 m but outside 6 m.
+	var roof := Vector3(0.0, 12.2, 0.0)
+	var with_street := _deck(roof, 6.0)
+	for index in range(20):
+		with_street.append(Vector3(7.5, 0.0, float(index) * 0.2))
+	var street: Dictionary = monitor.call("assess", with_street, roof)
+	_check("the_street_below_a_roof_pad_is_not_the_deck",
+		is_equal_approx(float(street["deck"]), 12.2) and not bool(street["obstructed"]),
+		"deck %.2f, obstructed %s" % [float(street["deck"]), str(street["obstructed"])])
+	# A few stray returns below the deck are not a surface.
+	var strays := _deck(deck, 6.0)
+	for index in range(3):
+		strays.append(deck + Vector3(1.0 + float(index), -0.6, 0.0))
+	var stray: Dictionary = monitor.call("assess", strays, deck)
+	_check("stray_low_returns_are_not_the_deck",
+		is_equal_approx(float(stray["deck"]), 0.2) and not bool(stray["obstructed"]),
+		"deck %.2f, obstructed %s" % [float(stray["deck"]), str(stray["obstructed"])])
+	# No surface at all: no call is made either way.
+	var sparse := PackedVector3Array([deck, deck + Vector3(3.0, 1.0, 0.0)])
+	var none: Dictionary = monitor.call("assess", sparse, deck)
+	_check("without_a_deck_no_call_is_made",
+		not bool(none["judged"]) and not bool(none["obstructed"]),
+		"judged %s, obstructed %s" % [str(none["judged"]), str(none["obstructed"])])
+	await process_frame
+
+
+## Kriter 3, 10, 11 against the real scene: the sensor's own scan of each pad,
+## empty and with the car-sized box, judged by the monitor's rule.
+func _real_scans_of_the_four_pads(main: Node) -> void:
+	var monitor := main.get_node("LandingZoneMonitor")
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var rig := drone.get_node("VisualPivot/FpvRig") as Node3D
+	var sensor := drone.get_node("LidarSensor")
+	var pitch_was := float(rig.get("fpv_pitch_degrees"))
+	var false_alarms: Array[String] = []
+	var missed: Array[String] = []
+	var poses := [
+		["approach 30 m back", Vector3(0.0, 25.0, 30.0), -32.0, OFFSET, Vector3.ZERO],
+		["descent start", Vector3(0.0, 25.0, 2.0), -89.0, OFFSET, Vector3.ZERO],
+		["steep, target on the roof", Vector3(0.0, 25.0, 6.0), -70.0, Vector3.ZERO, Vector3(0.0, 1.5, 0.0)],
+	]
+	for pad_name in PADS:
+		var deck := (main.get_node(pad_name) as Node3D).global_position + Vector3(0.0, 0.2, 0.0)
+		for pose in poses:
+			await _pose(drone, rig, deck + Vector3(pose[1]), deck, float(pose[2]))
+			var target: Vector3 = deck + Vector3(pose[4])
+			var empty := await _scan(sensor)
+			var clear: Dictionary = monitor.call("assess", empty, target)
+			if bool(clear["obstructed"]) or not bool(clear["judged"]):
+				false_alarms.append("%s %s: %s" % [pad_name, pose[0], str(clear)])
+			var car := _car(main, deck + Vector3(pose[3]))
+			await physics_frame
+			await physics_frame
+			var with_car := await _scan(sensor)
+			var seen: Dictionary = monitor.call("assess", with_car, target)
+			if not bool(seen["obstructed"]):
+				missed.append("%s %s: %d points" % [pad_name, pose[0], int(seen["obstacle_points"])])
+			car.free()
+			await physics_frame
+	rig.set("fpv_pitch_degrees", pitch_was)
+	_check("no_empty_pad_raises_an_alarm", false_alarms.is_empty(),
+		"%d pads x %d poses; alarms: %s" % [PADS.size(), poses.size(), str(false_alarms)])
+	_check("every_car_on_a_pad_is_seen", missed.is_empty(),
+		"%d pads x %d poses; missed: %s" % [PADS.size(), poses.size(), str(missed)])
+
+
+## The monitor makes no call while no landing runs, however many scans finish.
+func _the_monitor_judges_only_during_a_landing(main: Node) -> void:
+	var monitor := main.get_node("LandingZoneMonitor")
+	var autopilot := main.get_node("AutoLandingController")
+	var sensor := await _settled_sensor(main)
+	var before := int(monitor.call("get_verdict_count"))
+	await _scan(sensor)
+	await _scan(sensor)
+	_check("no_call_is_made_while_no_landing_runs",
+		not bool(autopilot.call("is_running")) and int(monitor.call("get_verdict_count")) == before,
+		"landing running %s, %d verdicts" % [
+			str(autopilot.call("is_running")), int(monitor.call("get_verdict_count")) - before])
+
+
 # --- helpers
 
 
@@ -154,6 +287,52 @@ func _wait_for_hold(input_node: Node) -> void:
 	while waited < 30 and not bool(input_node.call("is_hold_engaged")):
 		await process_frame
 		waited += 1
+
+
+## Deck points every metre out to radius around centre.
+func _deck(centre: Vector3, radius: float) -> PackedVector3Array:
+	var cloud := PackedVector3Array()
+	for x in range(-int(radius), int(radius) + 1):
+		for z in range(-int(radius), int(radius) + 1):
+			if Vector2(float(x), float(z)).length() <= radius:
+				cloud.append(centre + Vector3(float(x), 0.0, float(z)))
+	return cloud
+
+
+func _car(main: Node, at_deck: Vector3) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = CAR_SIZE
+	shape.shape = box
+	body.add_child(shape)
+	main.add_child(body)
+	body.global_position = at_deck + Vector3(0.0, CAR_SIZE.y * 0.5, 0.0)
+	return body
+
+
+func _pose(drone: CharacterBody3D, rig: Node3D, at: Vector3, look: Vector3, pitch: float) -> void:
+	var facing := look - at
+	drone.global_position = at
+	drone.rotation = Vector3(0.0, atan2(-facing.x, -facing.z), 0.0)
+	drone.velocity = Vector3.ZERO
+	rig.set("fpv_pitch_degrees", pitch)
+	await physics_frame
+	await physics_frame
+
+
+## One full scan, its cloud captured through the signal.
+func _scan(sensor: Node) -> PackedVector3Array:
+	var captured: Array[PackedVector3Array] = []
+	var handler := func(points: PackedVector3Array) -> void: captured.append(points)
+	sensor.connect("scan_completed", handler)
+	sensor.call("request_scan")
+	var frames := 0
+	while frames < 60 and captured.is_empty():
+		await physics_frame
+		frames += 1
+	sensor.disconnect("scan_completed", handler)
+	return captured[0] if not captured.is_empty() else PackedVector3Array()
 
 
 func _check(name: String, passed: bool, detail: String) -> void:
