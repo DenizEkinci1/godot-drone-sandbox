@@ -1,4 +1,4 @@
-[gd_scene load_steps=71 format=3]
+[gd_scene load_steps=72 format=3]
 
 [ext_resource type="Script" path="res://scripts/session_controller.gd" id="1_session"]
 [ext_resource type="PackedScene" path="res://scenes/helipad.tscn" id="2_helipad"]
@@ -19,6 +19,7 @@
 [ext_resource type="Script" path="res://scripts/lidar_overlay.gd" id="17_lidar_overlay"]
 [ext_resource type="Script" path="res://scripts/lidar_panel.gd" id="18_lidar_panel"]
 [ext_resource type="Script" path="res://scripts/landing_zone_monitor.gd" id="19_landing_zone"]
+[ext_resource type="Script" path="res://scripts/test_obstacle.gd" id="20_test_obstacle"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_material"]
 sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
@@ -469,6 +470,11 @@ detection_client_path = NodePath("../HUD/HelipadDetectionClient")
 script = ExtResource("19_landing_zone")
 sensor_path = NodePath("../Drone/LidarSensor")
 autopilot_path = NodePath("../AutoLandingController")
+
+[node name="TestObstacle" type="Node3D" parent="."]
+script = ExtResource("20_test_obstacle")
+pad_path = NodePath("../Helipad")
+settings_menu_path = NodePath("../HUD/SettingsMenu")
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("4_hud")

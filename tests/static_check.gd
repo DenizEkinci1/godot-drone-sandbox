@@ -31,6 +31,8 @@ const REQUIRED_ACTIONS: Dictionary = {
 	# The LiDAR trigger. One key, two meanings: a tap scans once, holding it
 	# keeps the scanner turning. Pinned like the rest so a rebind is named.
 	"lidar_scan": KEY_L,
+	# Puts the trial obstacle on the main helipad and takes it off again.
+	"test_obstacle": KEY_O,
 	# One key per selectable pad. Pinned individually rather than generated in
 	# a loop so a missing or misbound single key is named in the failure.
 	"select_target_1": KEY_1,
@@ -219,6 +221,40 @@ func _every_declared_key_is_actually_read_failures() -> Array[String]:
 			+ "select_target actions") % [client_cap, declared]
 		)
 	failures.append_array(_lidar_scan_is_read_failures())
+	failures.append_array(_test_obstacle_is_read_failures())
+	return failures
+
+
+## test_obstacle is declared, so the shipped scene must hold exactly one
+## TestObstacle reading it, and it must put the obstacle on the MAIN helipad -
+## the pad the hint and the README promise - not on a roof pad or on nothing.
+func _test_obstacle_is_read_failures() -> Array[String]:
+	var failures: Array[String] = []
+	var script := load("res://scripts/test_obstacle.gd") as Script
+	if not script.source_code.contains("\"test_obstacle\""):
+		failures.append("test_obstacle.gd does not read the test_obstacle action")
+	var main := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	var readers: Array[Node] = []
+	var pending: Array[Node] = [main]
+	while not pending.is_empty():
+		var node: Node = pending.pop_back()
+		if node.get_script() == script:
+			readers.append(node)
+		pending.append_array(node.get_children())
+	if readers.size() != 1:
+		failures.append(
+			"main.tscn has %d TestObstacle nodes; exactly one must read test_obstacle"
+			% readers.size()
+		)
+	for reader in readers:
+		var path: NodePath = reader.get("pad_path")
+		var pad := reader.get_node_or_null(path)
+		if pad == null or pad != main.get_node_or_null("Helipad"):
+			failures.append(
+				"%s reads test_obstacle but its pad_path %s is not the main Helipad"
+				% [str(main.get_path_to(reader)), str(path)]
+			)
+	main.free()
 	return failures
 
 

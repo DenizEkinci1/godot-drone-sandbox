@@ -65,7 +65,7 @@ y:  16  Hız/irtifa (300×74)          FPV paneli (484×274)
     98  LiDAR paneli (402×208)       298 Tespit geçmişi (484×190)
                                        
    610        [ iniş teklifi / durum satırı: ortada, alttan 64 px ]
-   676  ipucu satırı (x 20–991; genişliği metnine göre büyür)
+   676  ipucu satırı (x 20–1131; genişliği metnine göre büyür)
             ayar menüsü: 420×210, ekranın ortasında (x 430–850, y 255–465)
 ```
 
@@ -163,3 +163,5 @@ Yeni panel bunları örnek almaz.
 - v1.1 (plan v13, inceleme tur 7 / R7-01): dikey kenar 16 px, FPV kenarlığı 2 px,
   tespit renkleri tabloya eklendi, önceki fazlardan gelen dört sapma adıyla
   listelendi.
+- v1.2 (Faz 2, iniş bölgesi güvenliği, Adım 5): ipucu satırına `O  test obstacle`
+  eklendi; 1280×720'de satır x 20–1131'e uzadı (ölçüm kaydı #113).

@@ -56,6 +56,11 @@ func _initialize() -> void:
 	await _a_report_stops_only_a_running_landing(main)
 	await _real_landings_with_and_without_a_car(main)
 
+	# Step 5: the trial obstacle on the O key.
+	await _the_o_key_puts_the_obstacle_on_the_main_pad(main)
+	await _the_open_menu_keeps_the_o_key(main)
+	await _the_o_key_obstacle_stops_a_landing(main)
+
 	_finish()
 
 
@@ -426,8 +431,9 @@ func _real_landings_with_and_without_a_car(main: Node) -> void:
 
 ## One landing at pad_name, flown until it ends. car is "none", "before" (on
 ## the deck OFFSET from the centre before the landing starts), "during_descent"
-## (put there a second into the descent) or "cancel_in_descent" (no car; the
-## player cancels a second into the descent).
+## (put there a second into the descent), "cancel_in_descent" (no car; the
+## player cancels a second into the descent) or "o_key" (the player's trial
+## obstacle, put down and taken off with the O key).
 func _fly(main: Node, pad_name: String, car: String) -> Dictionary:
 	var autopilot := main.get_node("AutoLandingController")
 	var monitor := main.get_node("LandingZoneMonitor")
@@ -442,6 +448,8 @@ func _fly(main: Node, pad_name: String, car: String) -> Dictionary:
 	var body: StaticBody3D = null
 	if car == "before":
 		body = _car(main, deck + OFFSET)
+	elif car == "o_key":
+		await _press(KEY_O)
 	var started := await _start_landing(main, pad)
 	var descended := false
 	var down_throughout := true
@@ -489,6 +497,8 @@ func _fly(main: Node, pad_name: String, car: String) -> Dictionary:
 	monitor.disconnect("zone_obstructed", on_alarm)
 	if body != null:
 		body.free()
+	if car == "o_key":
+		await _press(KEY_O)
 	autopilot.call("reset")
 	await physics_frame
 	return result
@@ -543,6 +553,80 @@ func _report_pad(autopilot: Node, rig: Node3D, pad: Node3D) -> void:
 		return
 	var box := Rect2i(Vector2i(seen.position.round()), Vector2i(seen.size.round()))
 	autopilot.call("report_detections", [ClientScript.TrackedDetection.new(box, 0.9, 1, 1)])
+
+
+## Kriter 6: O puts a car-sized box on the main helipad, 3.5 m from its centre
+## and standing on its deck, solid to the LiDAR's rays; O again takes it off.
+func _the_o_key_puts_the_obstacle_on_the_main_pad(main: Node) -> void:
+	var trial := main.get_node("TestObstacle")
+	var helipad := main.get_node("Helipad") as Node3D
+	await _press(KEY_O)
+	var body: StaticBody3D = trial.call("get_obstacle")
+	var placed := body != null
+	var offset := Vector2.ZERO
+	var bottom := INF
+	var size := Vector3.ZERO
+	var solid := false
+	if placed:
+		offset = Vector2(body.global_position.x - helipad.global_position.x,
+			body.global_position.z - helipad.global_position.z)
+		var shape := body.get_child(0) as CollisionShape3D
+		size = (shape.shape as BoxShape3D).size
+		bottom = body.global_position.y - size.y * 0.5
+		var query := PhysicsRayQueryParameters3D.create(
+			body.global_position + Vector3(0.0, 10.0, 0.0), body.global_position)
+		var hit := main.get_viewport().world_3d.direct_space_state.intersect_ray(query)
+		solid = hit.has("collider") and hit["collider"] == body
+	_check("the_o_key_puts_a_car_on_the_main_pad",
+		placed and is_equal_approx(offset.length(), 3.5)
+			and is_equal_approx(bottom, helipad.global_position.y + 0.2)
+			and size.is_equal_approx(CAR_SIZE) and solid,
+		"placed %s, %.2f m from the centre, bottom %.2f, size %s, solid %s" % [
+			str(placed), offset.length(), bottom, str(size), str(solid)])
+	await _press(KEY_O)
+	_check("the_o_key_again_takes_it_off", not bool(trial.call("is_placed")),
+		"placed after the second press: %s" % str(trial.call("is_placed")))
+
+
+## Kriter 6: while the settings menu is open, O is the menu's.
+func _the_open_menu_keeps_the_o_key(main: Node) -> void:
+	var trial := main.get_node("TestObstacle")
+	var menu := main.get_node("HUD/SettingsMenu")
+	menu.call("set_open", true)
+	await process_frame
+	await _press(KEY_O)
+	var placed_in_menu := bool(trial.call("is_placed"))
+	menu.call("set_open", false)
+	await process_frame
+	await _press(KEY_O)
+	var placed_after := bool(trial.call("is_placed"))
+	await _press(KEY_O)
+	_check("the_open_menu_keeps_the_o_key", not placed_in_menu and placed_after,
+		"placed with the menu open %s, after it closed %s" % [
+			str(placed_in_menu), str(placed_after)])
+
+
+## Kriter 6 and 10 together: the obstacle the player puts down with O is one
+## the landing check sees - a landing at the main pad stops before its descent.
+func _the_o_key_obstacle_stops_a_landing(main: Node) -> void:
+	var flight := await _fly(main, "Helipad", "o_key")
+	_check("the_o_key_obstacle_stops_a_landing_before_the_descent",
+		int(flight["state"]) == AutopilotScript.State.ABORTED
+			and int(flight["reason"]) == AutopilotScript.Abort.ZONE_OBSTRUCTED
+			and not bool(flight["descended"])
+			and not bool(main.get_node("TestObstacle").call("is_placed")),
+		_flight_text(flight))
+
+
+## A real key press and release, through the same input path as the keyboard.
+func _press(keycode: Key) -> void:
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.physical_keycode = keycode
+		event.pressed = pressed
+		Input.parse_input_event(event)
+		await process_frame
+		await process_frame
 
 
 # --- helpers
