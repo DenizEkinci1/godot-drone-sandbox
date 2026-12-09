@@ -18,16 +18,26 @@ extends Node
 ## on its roof, 1.5 m above the deck (record 103), and "0.3 m above the target"
 ## would then never see the car the drone is about to land on. So the deck is
 ## the lowest DENSE surface within deck_radius_metres of the target - the lowest
-## height that min_deck_points returns share within deck_band_metres. 6 m keeps
-## inside the pad's own 7 m radius, so neither a roof around a roof pad nor the
-## street below one can be mistaken for the deck. A scan that finds no deck
-## makes no call either way.
+## height that min_deck_points returns share within deck_band_metres. That circle
+## must stay on the pad, or the roof around a roof pad, the ground around a
+## ground one - both 0.2 m below the deck - or the street below a roof pad would
+## be taken for the deck. It is centred on the target, not on the pad, and in
+## real flights the target sat up to 1.73 m from the pad's centre; a 6 m circle
+## then reached 7.73 m, past the pad's 7 m edge, and measured the deck 0.2 m low
+## during every descent. 4.5 m plus that 1.73 m is 6.23 m, inside the pad. A scan
+## that finds no deck makes no call either way.
 ##
 ## Raw points, not clusters: the detector's 2 m voxels put a car standing on
 ## the deck in the same cluster as the deck itself, so a cluster-level rule
 ## would not see it as a separate thing.
 ##
-## This node only reports. The autopilot decides what a report means.
+## The landing's LiDAR is switched here too: the sensor is asked to scan for
+## exactly as long as the autopilot is running a landing (Karar C), through the
+## sensor's landing owner, so the player's scan key neither starts nor stops it.
+##
+## This node only reports. It hands each obstructed verdict to the autopilot's
+## report_zone_obstructed(), and the autopilot decides what a report means. The
+## wiring lives here because this node already names both ends of it.
 
 ## Emitted for each scan that finds the zone obstructed, with the count.
 signal zone_obstructed(obstacle_points: int)
@@ -43,8 +53,9 @@ signal zone_obstructed(obstacle_points: int)
 ## smallest cluster - the simulated sensor has no noise.
 @export_range(1, 100, 1) var min_obstacle_points: int = 4
 
-## Where the deck is looked for: inside the pad's own radius.
-@export_range(0.5, 20.0, 0.5) var deck_radius_metres: float = 6.0
+## Where the deck is looked for: a circle round the target that stays on the
+## pad even with the target off its centre. See the class comment.
+@export_range(0.5, 20.0, 0.5) var deck_radius_metres: float = 4.5
 ## How flat a surface must be to be taken as the deck.
 @export_range(0.01, 1.0, 0.01) var deck_band_metres: float = 0.15
 ## How many returns must share that band.
@@ -54,6 +65,7 @@ var _sensor: Node = null
 var _autopilot: Node = null
 var _last: Dictionary = {}
 var _verdicts: int = 0
+var _watching: bool = false
 
 
 func _ready() -> void:
@@ -61,6 +73,16 @@ func _ready() -> void:
 	_autopilot = get_node_or_null(autopilot_path)
 	if is_instance_valid(_sensor) and _sensor.has_signal("scan_completed"):
 		_sensor.connect("scan_completed", _on_scan_completed)
+	if is_instance_valid(_autopilot):
+		if _autopilot.has_signal("state_changed"):
+			_autopilot.connect("state_changed", _on_autopilot_state_changed)
+		if _autopilot.has_method("report_zone_obstructed"):
+			zone_obstructed.connect(Callable(_autopilot, "report_zone_obstructed"))
+
+
+## Whether the landing scan is on because a landing is running.
+func is_watching() -> bool:
+	return _watching
 
 
 ## The verdict on the last scan judged during a landing - see assess() - or an
@@ -115,6 +137,20 @@ func assess(points: PackedVector3Array, centre: Vector3) -> Dictionary:
 		"judged": true, "deck": deck, "obstacle_points": above,
 		"zone_points": zone_heights.size(), "obstructed": above >= min_obstacle_points,
 	}
+
+
+## Every state change of the autopilot, approach to descent included. The scan
+## follows is_running() rather than any one state, so the descent keeps the
+## approach's scan and every way a landing ends - touchdown, the player's
+## cancel, an abort - turns it off alike.
+func _on_autopilot_state_changed(_state: int) -> void:
+	var running := bool(_autopilot.call("is_running"))
+	if running and not _watching:
+		# A new landing judges its own zone, not the last one's.
+		clear()
+	_watching = running
+	if is_instance_valid(_sensor):
+		_sensor.call("set_landing_scan", running)
 
 
 func _on_scan_completed(points: PackedVector3Array) -> void:

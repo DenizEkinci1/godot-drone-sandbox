@@ -21,6 +21,13 @@ extends Node
 ## descending drone is close to the ground and increasingly tilted away from the
 ## pad, which is exactly when detections get worst; continuing to chase them
 ## would let a late bad box drag the drone off a good approach.
+##
+## The landing zone is watched for the whole landing by the LiDAR, through
+## LandingZoneMonitor: it reports here when something stands on the pad, and a
+## running landing stops on that report. For the descent the onboard camera -
+## and so the LiDAR, which scans exactly what the camera sees - turns straight
+## down, so the spot being landed on stays in view until touchdown; the angle the
+## player had is put back however the landing ends.
 
 # Preloaded rather than reached by class_name: the global class registry is
 # built by the editor and is not available to a plain `--script` run, which is
@@ -143,6 +150,12 @@ const DroneControllerScript := preload("res://scripts/drone_controller.gd")
 ## and a feature that cannot start again without a HUD alive would contradict
 ## the reason this controller subscribes to detections itself.
 @export_range(0.5, 30.0, 0.5) var result_hold_seconds: float = 4.0
+## Where the onboard camera looks during the descent, in degrees. Straight down,
+## less the last degree: the rig's own lower bound. At the approach angle the
+## pad leaves the frame as the drone comes over it; looking down, the whole zone
+## stays in view to touchdown - measured over the four pads, the zone's returns
+## all landed within it from the descent's start (Faz 2, record 96).
+@export_range(-89.0, 30.0, 0.5) var descent_camera_pitch_degrees: float = -89.0
 
 ## One pad the player could choose, with how long since it was last reported.
 class _Candidate:
@@ -172,6 +185,9 @@ enum Abort {
 	NO_PROGRESS,
 	TARGET_UNUSABLE,
 	NO_DRONE,
+	## The LiDAR saw something standing on the pad. Last, so the values before it
+	## keep their numbers.
+	ZONE_OBSTRUCTED,
 }
 
 signal state_changed(state: State)
@@ -248,6 +264,9 @@ var _seconds_since_descent_progress: float = 0.0
 var _seconds_in_result: float = 0.0
 var _rig: Node = null
 var _client: Node = null
+## The camera angle the player had when the descent turned the camera down, put
+## back when the landing ends. NAN while nothing is owed.
+var _pitch_to_restore: float = NAN
 
 
 func _ready() -> void:
@@ -472,6 +491,18 @@ func select(number: int) -> bool:
 	return true
 
 
+## Something stands on the pad: the landing-zone monitor saw it in the LiDAR
+## cloud. Stops a running landing, during the approach or the descent alike,
+## and is ignored otherwise - a report that arrives after the landing ended
+## belongs to a landing that is no longer there to stop.
+##
+## The monitor only reports; what a report means is decided here.
+func report_zone_obstructed(_obstacle_points: int) -> void:
+	if not is_running():
+		return
+	_abort(Abort.ZONE_OBSTRUCTED)
+
+
 ## The player taking control back. Allowed at any moment of a running landing,
 ## and a no-op otherwise so a stray key press cannot corrupt the state.
 func cancel() -> bool:
@@ -522,6 +553,7 @@ func _abort(reason: Abort) -> void:
 
 
 func _release_drone() -> void:
+	_restore_camera_pitch()
 	_set_manual_camera_enabled(true)
 	if _drone != null and _drone.is_under_automatic_control():
 		_drone.clear_flight_input_source()
@@ -630,6 +662,7 @@ func poll_flight_command(delta: float) -> RefCounted:
 			_abort(Abort.TARGET_UNUSABLE)
 			return idle
 		# Latch the target: from here the estimate stops being trusted.
+		_look_straight_down()
 		_enter(State.DESCENDING)
 
 	var height := _drone.global_position.y - _target.y
@@ -682,6 +715,27 @@ func poll_flight_command(delta: float) -> RefCounted:
 	# Approaching: close horizontally while holding the approach altitude.
 	var move := _horizontal_move(horizontal, distance, approach_speed)
 	return DroneControllerScript.FlightCommand.new(move, 0.0, false, yaw)
+
+
+## Turns the onboard camera down for the descent, keeping the player's angle to
+## put back. Only the first call keeps it, so the angle owed is always the one
+## from before the landing touched the camera.
+func _look_straight_down() -> void:
+	if _rig == null:
+		return
+	if is_nan(_pitch_to_restore):
+		_pitch_to_restore = float(_rig.get("fpv_pitch_degrees"))
+	_rig.set("fpv_pitch_degrees", descent_camera_pitch_degrees)
+
+
+## Puts back the angle the descent took, if one is owed. Before the arrow keys
+## are handed back, so the player's first press starts from their own angle.
+func _restore_camera_pitch() -> void:
+	if is_nan(_pitch_to_restore):
+		return
+	if _rig != null:
+		_rig.set("fpv_pitch_degrees", _pitch_to_restore)
+	_pitch_to_restore = NAN
 
 
 ## Converts a world-space horizontal error into a stick deflection in the
@@ -816,4 +870,6 @@ static func abort_text(reason: Abort) -> String:
 			return "Hedef iniş için uygun değil"
 		Abort.NO_DRONE:
 			return "Drone bulunamadı"
+		Abort.ZONE_OBSTRUCTED:
+			return "Pistte engel var"
 	return "Bilinmeyen nedenle durduruldu"

@@ -12,6 +12,8 @@ extends SceneTree
 
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const SettingsStoreScript := preload("res://scripts/settings_store.gd")
+const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
+const ClientScript := preload("res://scripts/helipad_detection_client.gd")
 
 ## The pose the plan's discovery measured from.
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
@@ -21,6 +23,9 @@ const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 const TEST_HOLD_THRESHOLD := 0.01
 
 ## The four pads and the car-sized box the plan's discovery measured with.
+## The camera angle every landing here starts from: the existing landing
+## gates' approach angle.
+const APPROACH_PITCH := -32.0
 const PADS: Array[String] = ["Helipad", "HelipadRoofLow", "HelipadRoofMid", "HelipadRoofHigh"]
 const CAR_SIZE := Vector3(1.8, 1.5, 4.2)
 ## Where the trial obstacle stands: inside the zone, clear of the drone's spawn.
@@ -44,6 +49,12 @@ func _initialize() -> void:
 	await _the_deck_is_measured_from_the_cloud(main)
 	await _real_scans_of_the_four_pads(main)
 	await _the_monitor_judges_only_during_a_landing(main)
+
+	# Step 4: the autopilot and the monitor together.
+	main.get_node("HUD/HelipadDetectionClient").set("polling_enabled", false)
+	await _the_landing_switches_its_own_scan(main)
+	await _a_report_stops_only_a_running_landing(main)
+	await _real_landings_with_and_without_a_car(main)
 
 	_finish()
 
@@ -217,6 +228,19 @@ func _the_deck_is_measured_from_the_cloud(main: Node) -> void:
 	_check("the_street_below_a_roof_pad_is_not_the_deck",
 		is_equal_approx(float(street["deck"]), 12.2) and not bool(street["obstructed"]),
 		"deck %.2f, obstructed %s" % [float(street["deck"]), str(street["obstructed"])])
+	# The target off the pad's centre by what real flights measured (1.73 m),
+	# with the ground 0.2 m below the deck from the pad's 7 m edge outwards: the
+	# deck is still the pad's own.
+	var off_centre := _deck(deck, 7.0)
+	for x in range(-9, 10):
+		for z in range(-9, 10):
+			var flat := Vector2(float(x), float(z)).length()
+			if flat > 7.0 and flat <= 9.0:
+				off_centre.append(Vector3(float(x), 0.0, float(z)))
+	var shifted: Dictionary = monitor.call("assess", off_centre, deck + Vector3(1.73, 0.0, 0.0))
+	_check("a_target_off_the_pads_centre_still_finds_the_pads_deck",
+		bool(shifted["judged"]) and is_equal_approx(float(shifted["deck"]), 0.2),
+		"deck %.2f, %d above" % [float(shifted["deck"]), int(shifted["obstacle_points"])])
 	# A few stray returns below the deck are not a surface.
 	var strays := _deck(deck, 6.0)
 	for index in range(3):
@@ -286,6 +310,239 @@ func _the_monitor_judges_only_during_a_landing(main: Node) -> void:
 		not bool(autopilot.call("is_running")) and int(monitor.call("get_verdict_count")) == before,
 		"landing running %s, %d verdicts" % [
 			str(autopilot.call("is_running")), int(monitor.call("get_verdict_count")) - before])
+
+
+## Kriter 7: the LiDAR scans because a landing started, and stops because it
+## ended - by the player's cancel or by an abort alike - with at most the scan
+## in flight finishing.
+func _the_landing_switches_its_own_scan(main: Node) -> void:
+	var autopilot := main.get_node("AutoLandingController")
+	var monitor := main.get_node("LandingZoneMonitor")
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var rig := drone.get_node("VisualPivot/FpvRig") as Node3D
+	var sensor := drone.get_node("LidarSensor")
+	var helipad := main.get_node("Helipad") as Node3D
+	for ending in ["cancel", "abort"]:
+		autopilot.call("reset")
+		await _drain(sensor)
+		var started := await _start_landing(main, helipad)
+		var on := started and bool(sensor.call("is_landing_scan")) \
+			and bool(monitor.call("is_watching")) and not bool(sensor.call("is_key_scan"))
+		if ending == "cancel":
+			autopilot.call("cancel")
+		else:
+			autopilot.call("report_zone_obstructed", 99)
+		var off_at := int(sensor.call("get_completed_scans"))
+		for _index in range(30):
+			await physics_frame
+		var trailing := int(sensor.call("get_completed_scans")) - off_at
+		var off := not bool(sensor.call("is_landing_scan")) \
+			and not bool(sensor.call("is_scanning")) and trailing <= 1
+		_check("the_landing_scans_from_its_start_to_its_%s" % ending, on and off,
+			"started %s, scanning during %s, after: landing scan %s, %d trailing scans" % [
+				str(started), str(on), str(sensor.call("is_landing_scan")), trailing,
+			])
+	autopilot.call("reset")
+	drone.velocity = Vector3.ZERO
+	rig.set("fpv_pitch_degrees", -12.0)
+
+
+## Karar B: a report stops a running landing as "Pistte engel var", and nothing
+## else; a report with no landing running changes nothing.
+func _a_report_stops_only_a_running_landing(main: Node) -> void:
+	var autopilot := main.get_node("AutoLandingController")
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var hud := main.get_node("HUD/AutoLandingHud")
+	var helipad := main.get_node("Helipad") as Node3D
+	autopilot.call("reset")
+	autopilot.call("report_zone_obstructed", 99)
+	_check("a_report_with_no_landing_changes_nothing",
+		int(autopilot.call("get_state")) == AutopilotScript.State.IDLE
+			and int(autopilot.call("get_abort_reason")) == AutopilotScript.Abort.NONE,
+		"state %d, reason %d" % [int(autopilot.call("get_state")), int(autopilot.call("get_abort_reason"))])
+	var started := await _start_landing(main, helipad)
+	autopilot.call("report_zone_obstructed", 99)
+	await process_frame
+	var line := str(hud.call("current_line"))
+	_check("a_report_stops_the_landing_with_its_reason",
+		started and int(autopilot.call("get_state")) == AutopilotScript.State.ABORTED
+			and int(autopilot.call("get_abort_reason")) == AutopilotScript.Abort.ZONE_OBSTRUCTED
+			and not bool(drone.call("is_under_automatic_control"))
+			and line == "İniş durduruldu — Pistte engel var",
+		"started %s, state %d, reason %d, HUD \"%s\"" % [
+			str(started), int(autopilot.call("get_state")),
+			int(autopilot.call("get_abort_reason")), line,
+		])
+	autopilot.call("reset")
+
+
+## Kriter 2, 3, 4 and 10 in the shipped scene, flown to the end by the real
+## autopilot with the real LiDAR and monitor: only the detections are fed by
+## hand, from the pad's own projection in the camera, because the detector is a
+## separate service. The windowed scenario repeats this with the real detector.
+func _real_landings_with_and_without_a_car(main: Node) -> void:
+	for pad_name in ["Helipad", "HelipadRoofHigh"]:
+		var clear := await _fly(main, pad_name, "none")
+		_check("%s_lands_with_nothing_on_it" % pad_name.to_lower(),
+			int(clear["state"]) == AutopilotScript.State.LANDED and int(clear["alarms"]) == 0,
+			_flight_text(clear))
+		_check("%s_descends_looking_straight_down_and_gives_the_angle_back" % pad_name.to_lower(),
+			bool(clear["descended"]) and bool(clear["down_throughout"])
+				and is_equal_approx(float(clear["pitch_after"]), APPROACH_PITCH),
+			_flight_text(clear))
+		var parked := await _fly(main, pad_name, "before")
+		_check("%s_with_a_car_stops_before_the_descent" % pad_name.to_lower(),
+			int(parked["state"]) == AutopilotScript.State.ABORTED
+				and int(parked["reason"]) == AutopilotScript.Abort.ZONE_OBSTRUCTED
+				and not bool(parked["descended"])
+				and is_equal_approx(float(parked["pitch_after"]), APPROACH_PITCH),
+			_flight_text(parked))
+		var late := await _fly(main, pad_name, "during_descent")
+		var scans := int(clear["judged"]) + int(parked["judged"]) + int(late["judged"])
+		var wrong := int(clear["off_deck"]) + int(parked["off_deck"]) + int(late["off_deck"])
+		_check("%s_every_scan_measures_the_pads_own_deck" % pad_name.to_lower(),
+			scans > 0 and wrong == 0,
+			"%d scans judged over three landings, %d with the deck more than 5 cm off the pad's" % [
+				scans, wrong])
+		_check("%s_a_car_that_arrives_during_the_descent_stops_it" % pad_name.to_lower(),
+			int(late["state"]) == AutopilotScript.State.ABORTED
+				and int(late["reason"]) == AutopilotScript.Abort.ZONE_OBSTRUCTED
+				and bool(late["descended"])
+				and is_equal_approx(float(late["pitch_after"]), APPROACH_PITCH),
+			_flight_text(late))
+	var cancelled := await _fly(main, "Helipad", "cancel_in_descent")
+	_check("a_cancel_in_the_descent_gives_the_angle_back",
+		int(cancelled["state"]) == AutopilotScript.State.CANCELLED and bool(cancelled["descended"])
+			and is_equal_approx(float(cancelled["pitch_after"]), APPROACH_PITCH),
+		_flight_text(cancelled))
+	var sensor := main.get_node("Drone/LidarSensor")
+	await _drain(sensor)
+	_check("no_landing_scan_is_left_on", not bool(sensor.call("is_landing_scan"))
+		and not bool(sensor.call("is_scanning")),
+		"landing scan %s, scanning %s" % [
+			str(sensor.call("is_landing_scan")), str(sensor.call("is_scanning")),
+		])
+
+
+## One landing at pad_name, flown until it ends. car is "none", "before" (on
+## the deck OFFSET from the centre before the landing starts), "during_descent"
+## (put there a second into the descent) or "cancel_in_descent" (no car; the
+## player cancels a second into the descent).
+func _fly(main: Node, pad_name: String, car: String) -> Dictionary:
+	var autopilot := main.get_node("AutoLandingController")
+	var monitor := main.get_node("LandingZoneMonitor")
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var rig := drone.get_node("VisualPivot/FpvRig") as Node3D
+	var pad := main.get_node(pad_name) as Node3D
+	var deck := pad.global_position + Vector3(0.0, 0.2, 0.0)
+	var alarms := [0]
+	var on_alarm := func(_points: int) -> void: alarms[0] += 1
+	monitor.connect("zone_obstructed", on_alarm)
+	autopilot.call("reset")
+	var body: StaticBody3D = null
+	if car == "before":
+		body = _car(main, deck + OFFSET)
+	var started := await _start_landing(main, pad)
+	var descended := false
+	var down_throughout := true
+	var counted := int(monitor.call("get_verdict_count"))
+	var decks: Array[float] = []
+	var descent_frames := 0
+	var frames := 0
+	while frames < 60 * 60 and bool(autopilot.call("is_running")):
+		if int(autopilot.call("get_state")) == AutopilotScript.State.APPROACHING:
+			if frames % 6 == 0:
+				_report_pad(autopilot, rig, pad)
+		else:
+			descended = true
+			descent_frames += 1
+			down_throughout = down_throughout and is_equal_approx(
+				float(rig.get("fpv_pitch_degrees")), -89.0)
+			if descent_frames == 60:
+				if car == "during_descent":
+					body = _car(main, deck + OFFSET)
+				elif car == "cancel_in_descent":
+					autopilot.call("cancel")
+		await physics_frame
+		frames += 1
+		if int(monitor.call("get_verdict_count")) != counted:
+			counted = int(monitor.call("get_verdict_count"))
+			var verdict: Dictionary = monitor.call("get_last_verdict")
+			if bool(verdict.get("judged", false)):
+				decks.append(float(verdict["deck"]))
+	var off_deck := 0
+	for measured in decks:
+		if absf(measured - deck.y) > 0.05:
+			off_deck += 1
+	var result := {
+		"pad": pad_name, "car": car, "started": started,
+		"state": int(autopilot.call("get_state")), "reason": int(autopilot.call("get_abort_reason")),
+		"descended": descended, "down_throughout": down_throughout,
+		"pitch_after": float(rig.get("fpv_pitch_degrees")), "alarms": alarms[0],
+		"seconds": float(frames) / 60.0, "verdicts": int(monitor.call("get_verdict_count")),
+		"last": monitor.call("get_last_verdict"),
+		"judged": decks.size(), "off_deck": off_deck,
+		"target_off_centre": Vector2(
+			Vector3(autopilot.call("get_target")).x - pad.global_position.x,
+			Vector3(autopilot.call("get_target")).z - pad.global_position.z).length(),
+	}
+	monitor.disconnect("zone_obstructed", on_alarm)
+	if body != null:
+		body.free()
+	autopilot.call("reset")
+	await physics_frame
+	return result
+
+
+func _flight_text(flight: Dictionary) -> String:
+	var last: Dictionary = flight["last"]
+	return "%s/%s: started %s, state %s, reason %s, descended %s, -89 throughout %s, angle after %.1f, %d alarms, %.1f s, target %.2f m off centre, %d scans judged, %d with the deck off the pad's, last verdict %s" % [
+		flight["pad"], flight["car"], str(flight["started"]),
+		AutopilotScript.state_text(flight["state"]), AutopilotScript.abort_text(flight["reason"]),
+		str(flight["descended"]), str(flight["down_throughout"]), float(flight["pitch_after"]),
+		int(flight["alarms"]), float(flight["seconds"]), float(flight["target_off_centre"]),
+		int(flight["judged"]), int(flight["off_deck"]),
+		"-" if last.is_empty() else "deck %.2f, %d above, %d in zone" % [
+			float(last["deck"]), int(last["obstacle_points"]), int(last["zone_points"]),
+		],
+	]
+
+
+## Puts the drone where a landing at pad starts - 25 m up, 30 m back, camera at
+## the approach angle - offers the pad and selects it.
+func _start_landing(main: Node, pad: Node3D) -> bool:
+	var autopilot := main.get_node("AutoLandingController")
+	var drone := main.get_node("Drone") as CharacterBody3D
+	var rig := drone.get_node("VisualPivot/FpvRig") as Node3D
+	var deck := pad.global_position + Vector3(0.0, 0.2, 0.0)
+	await _pose(drone, rig, deck + Vector3(0.0, 25.0, 30.0), deck, APPROACH_PITCH)
+	await process_frame
+	_report_pad(autopilot, rig, pad)
+	await physics_frame
+	return bool(autopilot.call("select", 1))
+
+
+## Reports pad as detection 1, with the box its rim makes in the camera now -
+## what the detector would draw. Nothing is reported while the rim is out of
+## frame, as the detector would report nothing.
+func _report_pad(autopilot: Node, rig: Node3D, pad: Node3D) -> void:
+	var camera := rig.get_node("FpvViewport/FpvCamera") as Camera3D
+	var viewport := rig.get_node("FpvViewport") as SubViewport
+	var low := Vector2(INF, INF)
+	var high := Vector2(-INF, -INF)
+	for index in range(16):
+		var angle := TAU * float(index) / 16.0
+		var rim := pad.global_position + Vector3(cos(angle) * 7.0, 0.2, sin(angle) * 7.0)
+		if camera.is_position_behind(rim):
+			return
+		var p := camera.unproject_position(rim)
+		low = Vector2(minf(low.x, p.x), minf(low.y, p.y))
+		high = Vector2(maxf(high.x, p.x), maxf(high.y, p.y))
+	var seen := Rect2(low, high - low).intersection(Rect2(Vector2.ZERO, Vector2(viewport.size)))
+	if seen.size.x < 2.0 or seen.size.y < 2.0:
+		return
+	var box := Rect2i(Vector2i(seen.position.round()), Vector2i(seen.size.round()))
+	autopilot.call("report_detections", [ClientScript.TrackedDetection.new(box, 0.9, 1, 1)])
 
 
 # --- helpers
