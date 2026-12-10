@@ -42,6 +42,7 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot bash tools/godot.sh --pat
 | `1` … `9` | Ekranda o numarayla işaretlenmiş piste otomatik inişi başlatır |
 | `X` | Süren otomatik inişi iptal eder, kontrolü geri alır |
 | `L` | LiDAR: kısa bas = kameranın gördüğü yeri bir kez tara, basılı tut = sürekli tara |
+| `O` | Deneme engeli: ana helipad'e araba boyunda bir engel koyar, tekrar basınca kaldırır |
 
 Tuşlar `project.godot` içinde InputMap eylemi olarak tanımlıdır ve
 `physical_keycode` kullanır: W/A/S/D, QWERTY olmayan düzenlerde de aynı fiziksel
@@ -452,6 +453,7 @@ dışında, ışın hiçbir şeye çarpmadı, ya da çarpılan yüzey iniş içi
 | Hedef, onaylanan noktadan toplam 15 m'den fazla uzaklaştı | `Hedef konumu aniden değişti` |
 | 6 sn boyunca hedefe 1 m yaklaşılamadı | `Hedefe yaklaşılamıyor` |
 | 6 sn boyunca 1 m alçalınamadı | `Hedefe yaklaşılamıyor` |
+| LiDAR pist alanında engel gördü | `Pistte engel var` (bkz. [İniş bölgesi güvenliği](#iniş-bölgesi-güvenliği)) |
 
 Her durumda drone durur ve kontrol oyuncuya döner.
 
@@ -504,15 +506,47 @@ bir kutunun merkezi pistin değil, görünen parçanın merkezidir; yaklaşmanı
 sonunda — pist tam da kadraja sığmaz hale geldiğinde — bu kutulardan hedef
 güncellemek inişi pistin kenarına kaydırır.
 
+### İniş bölgesi güvenliği
+
+Otomatik iniş boyunca LiDAR kendiliğinden tarar ve her taramada pist alanına
+bakar (`LandingZoneMonitor`). Alanda bir şey durursa iniş
+**İniş durduruldu — Pistte engel var** yazısıyla durur, drone yerinde kalır ve
+kontrol oyuncuya döner. Denetim yaklaşmada da alçalmada da sürer: alçalma
+başladıktan sonra alana giren bir araba da inişi dokunuştan önce durdurur.
+
+Engel kuralı: hedefin 8 m yatay çevresinde, pist güvertesinin **0,3 m'den
+fazla** üstünde, **en az 4** LiDAR noktası. Güverte yüksekliği hedeften değil
+bulutun kendisinden, hedefin 4,5 m çevresindeki noktalardan ölçülür. Bu yüzden
+pist dik bir açıdan seçilip hedef bir arabanın tavanına düştüğünde de araba
+engel sayılır ve iniş durur. 0,3 m'den alçak ya da 4'ten az nokta veren bir
+şey engel sayılmaz.
+
+Alçalma başlarken FPV kamerası — ve onunla LiDAR — dik aşağı (−89°) döner, pist
+alanı alçalma boyunca görüş alanında kalır. İniş bitince, iptal edilince ya da
+durdurulunca kamera inişten önceki açısına döner. `L` ile taramaya dokunulmaz:
+iniş kendi taramasını açar ve kapatır, `L`'yi bırakmak inişin taramasını
+durdurmaz, iniş bitince de basılı tutulan `L` taramayı sürdürür.
+
+İniş taraması 6 yerine **12 karede** biter (5 Hz). Dik aşağı ve yere yakın
+bakarken ışın başına maliyet, LiDAR'ın kare bütçesinin ölçüldüğü pozdakinin
+2-3 katıdır: 6 karede en kötü kare 7,2-8,8 ms çıktı, 12 karede 4,98-5,42 ms
+(bütçe 6,0 ms). Yarı hızda da bir engel en geç saniyenin beşte birinde
+görülür. `L` ile tarama 10 Hz kalır; ikisi birden tararsa yavaş olan geçerlidir.
+
+`O` tuşu ana helipad'e, merkezinden 3,5 m uzağa, araba boyunda (1,8 × 1,5 ×
+4,2 m) bir deneme engeli koyar; tekrar basınca kaldırır. Ayarlar menüsü
+açıkken tuş bir şey yapmaz. Engelle bir otomatik iniş denenirse alçalma
+başlamadan durur.
+
 ## Doğrulama
 
-Toplam 17 doğrulama komutu vardır; 9'u headless, 8'i gerçek bir pencerede
+Toplam 19 doğrulama komutu vardır; 10'u headless, 9'u gerçek bir pencerede
 render alır. Hepsi gerçek Godot motorunu çalıştırır. Kanıt dosyaları
 `test-output/` altına yazılır. Bu üç sayı elle sayılmaz:
 `tests/static_check.gd` aşağıdaki komutları sayar ve bu satırla
 karşılaştırır — daha önce iki kez eskimişti.
 
-Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **yirmi iki**
+Her script ve sahne yükleniyor mu, ana sahne var ve açılıyor mu, **yirmi dört**
 eylemin her biri beklenen fiziksel tuşa bağlı mı (ek tuş eklemek serbesttir,
 tabloda yazan tuşun bağlı kalması yeterlidir), ve otomatik iniş kapılarının
 ölçtüğü hiçbir bina/ağaç/pist yerinden veya boyutundan oynamış mı:
@@ -561,6 +595,29 @@ kaybolduğunda — başka bir pist tüm kare boyunca görünürken — güvenli 
 
 ```bash
 bash tools/godot.sh --path . --script res://tests/multi_target_scenario.gd
+```
+
+İniş bölgesi güvenliği, headless: engel kuralının sınırları, güvertenin
+buluttan ölçülmesi, inişin LiDAR taramasını kendisinin açıp kapatması ve
+12 karelik tarama hızı, gerçek otopilotla iki pistte engelli ve engelsiz
+inişler ve `O` tuşu. Testler oyuncunun kayıtlı ayarlarını okumaz; sahne
+`tests/shipped_scene.gd` ile, ayar dosyası testlere ait bir yola yönlendirilerek
+yüklenir:
+
+```bash
+bash tools/godot.sh --headless --path . --script res://tests/landing_zone_unit_test.gd
+```
+
+İniş bölgesi güvenliği, gerçek pencerede, dört pistin hepsinde: boş piste
+alarmsız iniş, alçalma boyunca dik aşağı bakış ve alanın görülmesi, park etmiş
+arabanın inişi alçalmadan önce durdurması ve HUD'daki yazı, alçalmada gelen
+arabanın inişi dokunuştan önce durdurması, merkezdeki ve tavanına hedef düşen
+araba, ve iniş sırasında LiDAR'ın en kötü kare maliyeti. Tespit kutuları, öteki
+iniş senaryolarındaki gibi pistin kameradaki izdüşümünden beslenir: tespit
+servisi pisti yalnızca neredeyse tepeden bulur.
+
+```bash
+bash tools/godot.sh --path . --script res://tests/landing_zone_scenario.gd
 ```
 
 Gerçek render: takip karesi ve tepeden helipad karesi kaydedilir, halkaların ve
@@ -726,6 +783,8 @@ scripts/detection_history_panel.gd tespit geçmişi listesi
 scripts/landing_target_estimator.gd  tespit kutusundan 3B hedef konumu
 scripts/auto_landing_controller.gd   otomatik iniş otopilotu ve iptal kuralları
 scripts/auto_landing_hud.gd          iniş teklifi, durum yazısı ve iki tuş
+scripts/landing_zone_monitor.gd      iniş sırasında pist alanında engel arar
+scripts/test_obstacle.gd             O tuşu: ana helipad'e deneme engeli
 scripts/lidar_sensor.gd              kameranın konisini tarayan LiDAR
 scripts/lidar_cluster_detector.gd    zemin ayırma ve noktalardan kümeleme
 scripts/lidar_scan_input.gd          L tuşu: kısa bas / basılı tut

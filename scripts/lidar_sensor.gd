@@ -33,6 +33,15 @@ extends Node3D
 ## so the drone genuinely moves during a scan and that distortion is kept rather
 ## than hidden.
 ##
+## An automatic landing's scan is spread over landing_scan_frames instead -
+## twelve, a 5 Hz scan. The landing looks straight down from close to the
+## ground, and there each ray costs two to three times what it does at the pose
+## the 6-frame rate was measured at: 6 frames put the landing's worst frame at
+## 7.2-8.8 ms against a 6.0 ms budget, 12 put it at 4.2-5.3 ms (Faz 2, records
+## 118-122). Half the rate still sees an obstacle within a fifth of a second.
+## When the key and a landing both want scanning, the slower rate applies, as
+## it is the landing's frame budget that the faster one would break.
+##
 ## The drone's own hull is excluded from every ray. A ray cast from above the
 ## body and aimed down strikes its own collider - measured, the very first
 ## probe from 25 m returned "Drone @ 23.2m" and nothing else. From today's lens,
@@ -75,6 +84,12 @@ const MAX_PENDING_SCANS: int = 1
 @export_range(1, 120, 1) var scan_frames: int = 6:
 	set(value):
 		scan_frames = maxi(1, value)
+
+## Physics frames one scan is spread over while an automatic landing asks for
+## scanning. Twelve at 60 Hz is a 5 Hz scan; see the class notes for why.
+@export_range(1, 120, 1) var landing_scan_frames: int = 12:
+	set(value):
+		landing_scan_frames = maxi(1, value)
 
 var _rig: Node3D = null
 var _cursor: int = 0
@@ -140,6 +155,14 @@ func is_landing_scan() -> bool:
 	return _landing_scan
 
 
+## Physics frames the scan now being swept is spread over: scan_frames, or
+## landing_scan_frames while a landing asks for scanning, whichever is slower.
+func get_scan_frames() -> int:
+	if _landing_scan:
+		return maxi(scan_frames, landing_scan_frames)
+	return scan_frames
+
+
 ## Whether anyone is asking for continuous scanning.
 func is_continuous() -> bool:
 	return _key_scan or _landing_scan
@@ -163,7 +186,7 @@ func get_completed_scans() -> int:
 
 
 ## How many physics frames the last completed scan was swept over - one slice
-## is one frame. A gate checks it against scan_frames.
+## is one frame. A gate checks it against get_scan_frames().
 func get_last_scan_slice_count() -> int:
 	return _last_scan_slices
 
@@ -217,8 +240,9 @@ func _physics_process(_delta: float) -> void:
 
 ## One frame's worth of columns, each a full vertical line of rays.
 ##
-## The column width is recomputed every frame from columns and scan_frames, so
-## changing either export live cannot leave a scan unfinishable.
+## The column width is recomputed every frame from columns and get_scan_frames(),
+## so changing an export live, or a landing starting or ending mid-scan, cannot
+## leave a scan unfinishable.
 func _sweep_one_slice() -> void:
 	var space := _space_state()
 	if space == null:
@@ -295,11 +319,11 @@ func _grid_coordinate(index: int, count: int) -> float:
 
 ## Columns to cover this frame.
 ##
-## Rounded up, so scan_frames is a ceiling on how long a scan takes rather than
+## Rounded up, so the frame count is a ceiling on how long a scan takes rather than
 ## a figure the sweep can overrun: 128 over 6 is 21.3, and rounding down would
 ## need a seventh frame to finish.
 func _columns_per_slice() -> int:
-	return maxi(1, int(ceil(float(columns) / float(scan_frames))))
+	return maxi(1, int(ceil(float(columns) / float(get_scan_frames()))))
 
 
 func _rig_is_usable() -> bool:

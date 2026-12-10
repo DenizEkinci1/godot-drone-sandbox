@@ -22,6 +22,10 @@ const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 ## headless frames. tests/lidar_unit_test.gd asserts the shipped value.
 const TEST_HOLD_THRESHOLD := 0.01
 
+## How long the landing's own scanning is watched: five 12-frame landing scans,
+## so three complete ones are owed whatever the phase it starts at.
+const LANDING_WINDOW_FRAMES := 60
+
 ## The four pads and the car-sized box the plan's discovery measured with.
 ## The camera angle every landing here starts from: the existing landing
 ## gates' approach angle.
@@ -45,6 +49,7 @@ func _initialize() -> void:
 	await _the_landing_scans_on_its_own(main)
 	await _a_released_key_does_not_stop_the_landing_scan(main)
 	await _a_finished_landing_does_not_stop_a_held_key(main)
+	await _a_landing_scan_is_spread_over_twelve_frames(main)
 	await _the_zone_rule_holds_at_its_boundaries(main)
 	await _the_deck_is_measured_from_the_cloud(main)
 	await _real_scans_of_the_four_pads(main)
@@ -105,12 +110,13 @@ func _the_landing_scans_on_its_own(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var before := int(sensor.call("get_completed_scans"))
 	sensor.call("set_landing_scan", true)
-	for _index in range(30):
+	for _index in range(LANDING_WINDOW_FRAMES):
 		await physics_frame
 	var during := int(sensor.call("get_completed_scans")) - before
 	_check("the_landing_request_alone_keeps_scanning",
 		bool(sensor.call("is_continuous")) and during >= 3,
-		"%d scans in 30 frames, continuous = %s" % [during, str(sensor.call("is_continuous"))])
+		"%d scans in %d frames, continuous = %s" % [
+			during, LANDING_WINDOW_FRAMES, str(sensor.call("is_continuous"))])
 	sensor.call("set_landing_scan", false)
 	var at_stop := int(sensor.call("get_completed_scans"))
 	for _index in range(30):
@@ -137,15 +143,15 @@ func _a_released_key_does_not_stop_the_landing_scan(main: Node) -> void:
 	_send_key(false)
 	await _settle_input()
 	var before := int(sensor.call("get_completed_scans"))
-	for _index in range(30):
+	for _index in range(LANDING_WINDOW_FRAMES):
 		await physics_frame
 	var after_release := int(sensor.call("get_completed_scans")) - before
 	_check("releasing_the_key_leaves_the_landing_scan_running",
 		held and not bool(sensor.call("is_key_scan")) and bool(sensor.call("is_landing_scan"))
 			and after_release >= 3,
-		"key held %s; after release: key %s, landing %s, %d scans in 30 frames" % [
+		"key held %s; after release: key %s, landing %s, %d scans in %d frames" % [
 			str(held), str(sensor.call("is_key_scan")), str(sensor.call("is_landing_scan")),
-			after_release,
+			after_release, LANDING_WINDOW_FRAMES,
 		])
 	sensor.call("set_landing_scan", false)
 	input_node.set("hold_threshold_seconds", 0.25)
@@ -179,6 +185,42 @@ func _a_finished_landing_does_not_stop_a_held_key(main: Node) -> void:
 	_check("nothing_is_left_scanning",
 		not bool(sensor.call("is_scanning")),
 		"scanning = %s" % str(sensor.call("is_scanning")))
+
+
+## Kriter 9: a landing's scan is spread over twelve frames (5 Hz), so its
+## worst frame fits the budget looking straight down near the ground (records
+## 118-122); the key's own scan stays at six (10 Hz); with both, the landing's
+## twelve. Each case is judged on a whole scan begun under it.
+func _a_landing_scan_is_spread_over_twelve_frames(main: Node) -> void:
+	var sensor := await _settled_sensor(main)
+	_check("the_shipped_landing_scan_is_twelve_frames_and_the_keys_six",
+		int(sensor.get("landing_scan_frames")) == 12 and int(sensor.get("scan_frames")) == 6,
+		"landing_scan_frames = %d, scan_frames = %d" % [
+			int(sensor.get("landing_scan_frames")), int(sensor.get("scan_frames"))])
+	for owners in [["landing"], ["key"], ["key", "landing"]]:
+		await _drain(sensor)
+		sensor.call("set_landing_scan", owners.has("landing"))
+		sensor.call("set_key_scan", owners.has("key"))
+		var expected := 12 if owners.has("landing") else 6
+		var widest := ceili(float(int(sensor.get("columns"))) / float(expected)) \
+			* int(sensor.get("rows"))
+		# The first scan begins under these owners; the second is judged whole.
+		var start := int(sensor.call("get_completed_scans"))
+		var most_rays := 0
+		var frames := 0
+		while frames < 60 and int(sensor.call("get_completed_scans")) < start + 2:
+			await physics_frame
+			frames += 1
+			most_rays = maxi(most_rays, int(sensor.call("get_last_slice_cost")["rays"]))
+		var slices := int(sensor.call("get_last_scan_slice_count"))
+		_check("a_scan_for_%s_is_spread_over_%d_frames" % ["_and_".join(owners), expected],
+			int(sensor.call("get_scan_frames")) == expected and slices == expected
+				and most_rays <= widest,
+			"%d slices, scan frames %d, widest slice %d rays (at most %d)" % [
+				slices, int(sensor.call("get_scan_frames")), most_rays, widest])
+	sensor.call("set_landing_scan", false)
+	sensor.call("set_key_scan", false)
+	await _drain(sensor)
 
 
 ## Kriter 5: the zone rule at each of its edges, on exact clouds. A deck of
@@ -384,7 +426,9 @@ func _a_report_stops_only_a_running_landing(main: Node) -> void:
 ## Kriter 2, 3, 4 and 10 in the shipped scene, flown to the end by the real
 ## autopilot with the real LiDAR and monitor: only the detections are fed by
 ## hand, from the pad's own projection in the camera, because the detector is a
-## separate service. The windowed scenario repeats this with the real detector.
+## separate service that finds a pad only from nearly overhead.
+## landing_zone_scenario.gd flies the same landings at all four pads in a real
+## window, still fed from the projection, and adds the frame budget.
 func _real_landings_with_and_without_a_car(main: Node) -> void:
 	for pad_name in ["Helipad", "HelipadRoofHigh"]:
 		var clear := await _fly(main, pad_name, "none")
