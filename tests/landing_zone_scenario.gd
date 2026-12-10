@@ -13,7 +13,10 @@ extends SceneTree
 ##     and the HUD says why on screen (Kriter 10) - on the main pad the car is
 ##     the player's own, put down with the O key (Kriter 6);
 ##   - a car that arrives once the descent has begun stops it before touchdown
-##     (Kriter 2);
+##     (Kriter 2): a second into the descent, and again with the drone 2 m
+##     above the deck - the lowest arrival seen at all four pads. Below about
+##     1 m a car 3.5 m from the centre is outside the downward camera's view
+##     and is not seen at the three roof pads (record 127);
 ##   - a car on the centre is never landed on: the pad is not offered, or the
 ##     landing stops (Kriter 10);
 ##   - chosen from a steep angle, the target falls on that car's roof, and the
@@ -49,6 +52,13 @@ const MIN_DESCENT_COVERAGE := 0.98
 ## The height above the deck counted as "halfway down": the descent starts 25 m
 ## up.
 const MID_DESCENT_HEIGHT := 10.0
+## Near the end of the descent the view narrows; the share seen here is
+## reported, not judged - the README quotes it.
+const LOW_DESCENT_HEIGHT := 3.0
+## The latest a car arrives in the scenario: when the drone is this high above
+## the deck. Caught at all four pads from 8 m down to 2 m; at 1 m and 0.6 m only
+## at the main pad (record 127).
+const LATE_ARRIVAL_HEIGHT := 2.0
 ## How close to a zone point something may stand and not count as hiding it:
 ## the deck the point lies on.
 const HIDDEN_TOLERANCE := 0.3
@@ -122,9 +132,10 @@ func _the_pad(pad_name: String) -> void:
 			and float(clear["coverage_start"]) >= MIN_DESCENT_COVERAGE
 			and float(clear["coverage_mid"]) >= MIN_DESCENT_COVERAGE
 			and is_equal_approx(float(clear["pitch_after"]), APPROACH_PITCH),
-		"zone in view %.1f%% at the descent's start, %.1f%% at %.0f m; %s" % [
+		"zone in view %.1f%% at the descent's start, %.1f%% at %.0f m (%.1f%% at %.0f m, not judged); %s" % [
 			float(clear["coverage_start"]) * 100.0, float(clear["coverage_mid"]) * 100.0,
-			MID_DESCENT_HEIGHT, _text(clear)])
+			MID_DESCENT_HEIGHT, float(clear["coverage_low"]) * 100.0, LOW_DESCENT_HEIGHT,
+			_text(clear)])
 
 	var parked := await _fly(pad_name, "o_key" if pad_name == "Helipad" else "before")
 	_check("%s_a_parked_car_stops_the_landing_before_its_descent" % key,
@@ -137,6 +148,13 @@ func _the_pad(pad_name: String) -> void:
 	var late := await _fly(pad_name, "during_descent")
 	_check("%s_a_car_arriving_in_the_descent_stops_it_before_touchdown" % key,
 		_stopped_by_the_zone(late) and bool(late["descended"]), _text(late))
+
+	var low := await _fly(pad_name, "near_the_deck")
+	_check("%s_a_car_arriving_%d_m_above_the_deck_stops_it_before_touchdown" % [
+			key, int(LATE_ARRIVAL_HEIGHT)],
+		_stopped_by_the_zone(low) and float(low["placed_at"]) > 0.0,
+		"placed with the drone %.2f m above the deck, stopped at %.2f m; %s" % [
+			float(low["placed_at"]), float(low["stopped_at"]), _text(low)])
 
 	var centre := await _fly(pad_name, "centre")
 	_check("%s_a_car_on_the_centre_is_never_landed_on" % key,
@@ -175,7 +193,8 @@ func _stopped_by_the_zone(flight: Dictionary) -> bool:
 ## One landing at pad_name, flown to its end. car is "none"; "before" (a car
 ## OFFSET from the centre before the landing starts); "o_key" (the same, put
 ## down with the O key); "during_descent" (put there a second into the
-## descent); "centre" (on the centre); "centre_steep" (on the centre, the pad
+## descent); "near_the_deck" (put there once the drone is LATE_ARRIVAL_HEIGHT
+## above the deck); "centre" (on the centre); "centre_steep" (on the centre, the pad
 ## chosen from 6 m back at -70 degrees, where the target falls on its roof).
 func _fly(pad_name: String, car: String) -> Dictionary:
 	var pad := _main.get_node(pad_name) as Node3D
@@ -208,8 +227,10 @@ func _fly(pad_name: String, car: String) -> Dictionary:
 	var descent_frames := 0
 	var coverage_start := -1.0
 	var coverage_mid := -1.0
+	var coverage_low := -1.0
 	var line := ""
 	var line_on_screen := false
+	var placed_at := -1.0
 	var frames := 0
 	while frames < 60 * 60 and bool(_autopilot.call("is_running")):
 		if int(_autopilot.call("get_state")) == AutopilotScript.State.APPROACHING:
@@ -225,9 +246,13 @@ func _fly(pad_name: String, car: String) -> Dictionary:
 			var height := _drone.global_position.y - deck.y
 			if coverage_mid < 0.0 and height <= MID_DESCENT_HEIGHT:
 				coverage_mid = _coverage(deck, pad)
-			if descent_frames == 60:
-				if car == "during_descent":
-					body = _car(deck + OFFSET)
+			if coverage_low < 0.0 and height <= LOW_DESCENT_HEIGHT:
+				coverage_low = _coverage(deck, pad)
+			if descent_frames == 60 and car == "during_descent":
+				body = _car(deck + OFFSET)
+			if car == "near_the_deck" and body == null and height <= LATE_ARRIVAL_HEIGHT:
+				body = _car(deck + OFFSET)
+				placed_at = height
 		await physics_frame
 		frames += 1
 		_collect_costs()
@@ -248,8 +273,9 @@ func _fly(pad_name: String, car: String) -> Dictionary:
 		"descended": descended, "down_throughout": down_throughout,
 		"pitch_after": float(_rig.get("fpv_pitch_degrees")), "alarms": alarms[0],
 		"seconds": float(frames) / 60.0, "coverage_start": coverage_start,
-		"coverage_mid": coverage_mid, "line": line, "line_on_screen": line_on_screen,
+		"coverage_mid": coverage_mid, "coverage_low": coverage_low, "line": line, "line_on_screen": line_on_screen,
 		"target_above_deck": target_above_deck,
+		"placed_at": placed_at, "stopped_at": _drone.global_position.y - deck.y,
 	}
 	_monitor.disconnect("zone_obstructed", on_alarm)
 	if body != null:

@@ -559,7 +559,13 @@ func _the_shipped_scene_is_actually_wired_to_the_link() -> void:
 	_check("the_main_scene_loads", packed != null, "packed = %s" % str(packed))
 	if packed == null:
 		return
+	# The store is pointed at the test settings file before the scene enters the
+	# tree, as _instantiate_main_scene_with_test_settings() does: otherwise this
+	# check reads the player's own saved settings (Faz 2, Kriter 12).
 	var scene := packed.instantiate()
+	var store := scene.get_node_or_null("HUD/SettingsStore")
+	if store != null:
+		store.settings_path = _test_settings_path()
 	root.add_child(scene)
 	await process_frame
 	await process_frame

@@ -512,7 +512,9 @@ Otomatik iniş boyunca LiDAR kendiliğinden tarar ve her taramada pist alanına
 bakar (`LandingZoneMonitor`). Alanda bir şey durursa iniş
 **İniş durduruldu — Pistte engel var** yazısıyla durur, drone yerinde kalır ve
 kontrol oyuncuya döner. Denetim yaklaşmada da alçalmada da sürer: alçalma
-başladıktan sonra alana giren bir araba da inişi dokunuştan önce durdurur.
+başladıktan sonra alana giren bir araba da, drone güvertenin 2 m üstüne
+inene kadar, inişi dokunuştan önce durdurur — dört pistte de ölçüldü. Son
+metredeki sınır için bkz. [Bilinen sınırlar](#bilinen-sınırlar).
 
 Engel kuralı: hedefin 8 m yatay çevresinde, pist güvertesinin **0,3 m'den
 fazla** üstünde, **en az 4** LiDAR noktası. Güverte yüksekliği hedeften değil
@@ -521,8 +523,9 @@ pist dik bir açıdan seçilip hedef bir arabanın tavanına düştüğünde de 
 engel sayılır ve iniş durur. 0,3 m'den alçak ya da 4'ten az nokta veren bir
 şey engel sayılmaz.
 
-Alçalma başlarken FPV kamerası — ve onunla LiDAR — dik aşağı (−89°) döner, pist
-alanı alçalma boyunca görüş alanında kalır. İniş bitince, iptal edilince ya da
+Alçalma başlarken FPV kamerası — ve onunla LiDAR — dik aşağı (−89°) döner:
+alçalmanın başında ve 10 m yükseklikte pist alanının tamamı görüş alanındadır.
+Yere yaklaştıkça görüş daralır; 3 m'de alanın %39-41'i görülür. İniş bitince, iptal edilince ya da
 durdurulunca kamera inişten önceki açısına döner. `L` ile taramaya dokunulmaz:
 iniş kendi taramasını açar ve kapatır, `L`'yi bırakmak inişin taramasını
 durdurmaz, iniş bitince de basılı tutulan `L` taramayı sürdürür.
@@ -806,6 +809,11 @@ projesinden bağımsız bir Python/FastAPI servisi. Kurulum, çalıştırma ve
 
 ## Bilinen sınırlar
 
+- Alçalmanın son metresinde pist alanına giren bir engel görülmeyebilir.
+  Drone güvertenin ~1 m üstündeyken, merkezden 3,5 m yandaki bir araba dik
+  aşağı bakan kameranın görüş alanının dışında kalır: üç çatı pistinde görülmez
+  ve iniş tamamlanır (ana helipad'de görüldü). 2 m ve yukarısında gelen araba
+  dört pistte de inişi durdurur.
 - Otomatik inişte hedefi bulan ışın, dik yüzeyleri (duvar) reddeder ama **düz
   çatıları** reddedemez: çatı da yere paraleldir. Pist ile kamera arasında düz
   çatılı bir bina varsa tahmin "kullanılabilir" döner. Ölçülen örnek: (-38, 26,

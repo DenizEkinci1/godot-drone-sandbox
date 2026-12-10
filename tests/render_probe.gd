@@ -13,6 +13,7 @@ extends SceneTree
 ## rendering device, so it could not prove that anything is drawn at all.
 
 const DroneScript := preload("res://scripts/drone_controller.gd")
+const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EVIDENCE_DIR := "res://test-output"
 const DEFAULT_EVIDENCE_NAME := "E2E4.json"
 const DEFAULT_SCENARIO_ID := "E2E4"
@@ -100,7 +101,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var main := (load(str(ProjectSettings.get_setting("application/run/main_scene"))) as PackedScene).instantiate()
+	var main := ShippedScene.instantiate(str(ProjectSettings.get_setting("application/run/main_scene")))
 	root.add_child(main)
 	# The session script captures the cursor for play; a probe must give it back.
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
