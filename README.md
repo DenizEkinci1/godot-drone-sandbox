@@ -453,7 +453,7 @@ dışında, ışın hiçbir şeye çarpmadı, ya da çarpılan yüzey iniş içi
 | Hedef, onaylanan noktadan toplam 15 m'den fazla uzaklaştı | `Hedef konumu aniden değişti` |
 | 6 sn boyunca hedefe 1 m yaklaşılamadı | `Hedefe yaklaşılamıyor` |
 | 6 sn boyunca 1 m alçalınamadı | `Hedefe yaklaşılamıyor` |
-| LiDAR pist alanında engel gördü | `Pistte engel var` (bkz. [İniş bölgesi güvenliği](#iniş-bölgesi-güvenliği)) |
+| LiDAR pist alanında engel gördü | `Pistte engel var` (bkz. aşağıdaki "İniş bölgesi güvenliği" bölümü) |
 
 Her durumda drone durur ve kontrol oyuncuya döner.
 
