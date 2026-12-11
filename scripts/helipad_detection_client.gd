@@ -363,7 +363,8 @@ func get_number_grace_seconds() -> float:
 	return maxf(number_grace_seconds, poll_interval_seconds + request_timeout_seconds)
 
 
-## Wall-clock seconds; _process stops once the rig is found.
+## Seconds since the engine started. Not summed in _process, which stops
+## once the rig is found.
 func _now_seconds() -> float:
 	return float(Time.get_ticks_msec()) / 1000.0
 

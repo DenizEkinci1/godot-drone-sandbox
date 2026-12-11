@@ -11,8 +11,8 @@ Plain image processing, no machine learning:
 4. Report the box of the connected red-and-white region, or the red core's
    own box when that region reaches too far.
 
-Confidence is the product of the two scores, so neither can make up for a
-failing other.
+Confidence is the shape score times the ring factor, so a good score on one
+can't make up for a failing score on the other.
 """
 
 from __future__ import annotations
@@ -162,13 +162,13 @@ class BoundingBox:
 class Detection:
     """One answer plus the component scores behind it.
 
-    The scores are part of the API: they show which property was weak.
+    The scores show which property was weak. The HTTP response leaves them out.
     """
 
     found: bool
     box: BoundingBox | None
     confidence: float
-    # box_is_red_core is a bool; the rest are floats.
+    # box_is_red_core and elongation_ok are bools; the rest are floats.
     scores: dict[str, float | bool] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, object]:

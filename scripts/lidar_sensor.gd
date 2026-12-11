@@ -12,8 +12,8 @@ const MAX_PENDING_SCANS: int = 1
 
 @export var fpv_rig_path: NodePath
 
-## 128 x 48 is about one degree by two. 32 rows was too sparse to join a
-## building face into one object.
+## 128 x 48 is about one degree by two. With fewer rows a far building face
+## splits into several objects.
 @export_range(1, 1024, 1) var columns: int = 128:
 	set(value):
 		columns = maxi(1, value)

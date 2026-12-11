@@ -50,7 +50,8 @@ const MIN_BUFFER_FRAMES: int = 1
 const MAX_BUFFER_FRAMES: int = 64
 const MIN_FEED_SIDE: int = 16
 const MAX_FEED_SIDE: int = 1920
-## One degree short of straight down keeps the camera basis well-behaved.
+## One degree short of straight down, so the view never lines up with the up
+## axis.
 const MIN_PITCH_DEGREES: float = -89.0
 const MAX_PITCH_DEGREES: float = 30.0
 const FRAMES_AFTER_RESIZE: int = 2

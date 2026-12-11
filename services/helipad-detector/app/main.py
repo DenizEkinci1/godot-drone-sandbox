@@ -13,7 +13,7 @@ a limit first and then handed to Starlette's parser.
 
 The backend is chosen once at startup with DETECTOR_BACKEND: "classical"
 (the default, app.detector) or "yolo" (app.yolo_detector). Both raise the
-same ImageDecodeError, so the checks above apply to either.
+same ImageDecodeError, so a bad image gets the same 400 response either way.
 """
 
 from __future__ import annotations
@@ -102,13 +102,16 @@ class DetectionItem(BaseModel):
 class DetectResponse(BaseModel):
     """Detection result.
 
-    found, box and confidence describe the single strongest candidate.
-    detections lists everything found: every class the model reports for YOLO,
-    every marker above the threshold (strongest first) for the classical
-    backend. It is empty, not missing, when nothing was found.
-    target_class_name is the class this service treats as a landing target.
+    found, box and confidence describe the strongest match for
+    target_class_name; box is null when found is false. detections lists
+    everything found: every class the model reports for YOLO, every marker
+    above the threshold (strongest first) for the classical backend. It is
+    empty, not missing, when nothing was found. target_class_name is the class
+    this service treats as a landing target.
     """
 
+    # Detection.as_dict() also carries box_is_red_core; it is left out of the
+    # API on purpose, and response_model would drop it anyway.
     found: bool
     box: BoxResponse | None
     confidence: float
@@ -188,7 +191,7 @@ def _upload_file_request_body_schema() -> dict:
     reference_app = FastAPI()
 
     @reference_app.post("/detect")
-    async def detect(file: FastAPIUploadFile) -> None:  # pragma: no cover - never called
+    async def detect(file: FastAPIUploadFile) -> None:  # pragma: no cover
         return None
 
     spec = reference_app.openapi()

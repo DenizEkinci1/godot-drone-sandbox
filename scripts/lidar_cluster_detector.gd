@@ -30,7 +30,8 @@ class Cluster extends RefCounted:
 
 
 ## Half-thickness of the ground band. Ground hits land at exactly y = 0, so
-## this only absorbs float noise. 0.6 m also ate the helipad on the ground.
+## this only absorbs float noise. A much wider band would also remove the
+## helipad that sits on the ground.
 var ground_band_metres: float = 0.15
 
 ## Not the minimum, so one stray low point can't drag the ground down.

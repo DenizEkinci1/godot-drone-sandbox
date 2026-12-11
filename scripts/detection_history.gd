@@ -14,7 +14,7 @@ extends Node
 		_trim()
 		history_changed.emit()
 
-## Label stored with each entry. The service only reports helipads.
+## Label stored with each entry. The client only forwards landable pads.
 @export var target_name: String = "PAD"
 
 signal history_changed()
