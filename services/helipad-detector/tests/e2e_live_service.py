@@ -1,16 +1,12 @@
-"""E2E1 - the service as a real OS process, driven over real HTTP.
+"""Live check of the service as a real process: it starts, binds a port,
+answers real HTTP requests (positives, negatives, bad uploads, an oversized
+trickled upload, concurrent requests) and shuts down cleanly.
 
-Run directly, not through pytest - the contract's registered command for this
-scenario is a plain script invocation, because what this proves (the process
-starts, binds a port, serves, and shuts down) is exactly what an in-process
-ASGI transport test like test_api.py cannot demonstrate: FG2 proves the
-application object behaves correctly, this proves the deployed *process* does.
+Run directly, not through pytest:
 
     bash services/helipad-detector/tools/venv.sh python tests/e2e_live_service.py
 
-Writes test-output/E2E1.json: versions, the bound port, the readiness
-wait, every request with its status code and parsed response, the computed
-intersection over union per positive fixture, and the shutdown result.
+Writes a JSON report to test-output/ at the repository root.
 """
 
 from __future__ import annotations
@@ -39,14 +35,6 @@ from tests import synthetic  # noqa: E402
 
 FIXTURES_DIR = SERVICE_DIR / "tests" / "fixtures"
 EVIDENCE_DIR = SERVICE_DIR.parent.parent / "test-output"
-#: Default artifact name. Five sealed contracts in this repository bind
-#: test-output/E2E1.json, and four different commands write it:
-#: fpv_scenario.gd, helipad_detection_scenario.gd, e2e_backend_switch.py and
-#: this script. Every task so far has called its
-#: primary scenario E2E1. Only the helipad-detector contract is bound to what
-#: THIS script writes, so this default exists to keep that contract's own
-#: command reproducing exactly what it is bound to; --evidence-name lets any
-#: other caller stop racing the rest.
 DEFAULT_EVIDENCE_NAME = "E2E1.json"
 MIN_IOU = 0.5
 READY_TIMEOUT_SECONDS = 20.0
@@ -110,25 +98,8 @@ def _post(client: httpx.Client, data: bytes, filename: str, content_type: str) -
 
 
 def _check_oversized_upload_is_stopped_early(host: str, port: int, evidence: dict) -> None:
-    """A raw-socket adversary, because httpx cannot ask "did it stop reading early?"
-
-    Every other 400 check in this file goes through httpx.Client, which hands
-    a complete, already-in-memory body to the server - it cannot tell "rejected
-    after receiving everything" apart from "rejected after receiving only the
-    bound", because both look identical from that side. Only a client that
-    controls delivery of the bytes itself, and watches for the response
-    arriving before it finishes sending, can prove the ceiling actually stops
-    the read rather than just labelling an already-fully-received body.
-
-    This is exactly how the cumulative branch review caught the gap this
-    guards against: main.py used to declare an UploadFile parameter, which
-    FastAPI resolves by calling Request.form() before the route body runs at
-    all - and Starlette's own multipart size guard, max_part_size, checks
-    plain form fields, never file parts, which are queued to a
-    SpooledTemporaryFile with no limit. A trickled 20 MiB upload against an
-    8 MiB ceiling was received in full before any of this service's guards
-    ran. Fixed by reading the raw body directly, bounded, before any
-    multipart parsing starts.
+    """A raw-socket adversary, because httpx cannot ask "did it stop reading
+    early?"
     """
     settings = DetectorSettings()
     limit = settings.max_upload_bytes
@@ -169,10 +140,6 @@ def _check_oversized_upload_is_stopped_early(host: str, port: int, evidence: dic
             except socket.timeout:
                 pass
             except OSError:
-                # A fast rejection can close (even reset) the connection
-                # before this loop gets back around to sending the next
-                # chunk - a live outcome of the fix under test, not a script
-                # bug, and whatever arrived before the reset is still read.
                 break
             if response:
                 break
@@ -212,18 +179,8 @@ def _check_oversized_upload_is_stopped_early(host: str, port: int, evidence: dic
 
 
 def _check_concurrent_requests_do_not_leak_state(base_url: str, evidence: dict) -> None:
-    """Fire genuinely concurrent requests and confirm no cross-request state leak.
-
-    Invariant 6 claims detect_helipad is a pure function over its input bytes
-    with no shared mutable state; sequential requests earlier in this script
-    cannot falsify that, since a global accidentally mutated by one request
-    and read by the next would still look correct if nothing else was ever
-    in flight at the same time. This fires a real mix of hit/miss fixtures
-    through the real HTTP server at once and checks that every response
-    still matches the fixture that produced it - which also stands as this
-    service's evidence for the "persistence" layer: it has no database, so
-    the property that matters here is that no request's outcome persists
-    into (leaks into) another's.
+    """Fire genuinely concurrent requests and confirm no cross-request state
+    leak.
     """
     hit_bytes = (FIXTURES_DIR / "helipad_top_down.png").read_bytes()
     miss_bytes = (FIXTURES_DIR / "chase_no_helipad.png").read_bytes()
@@ -266,12 +223,6 @@ def _check_several_markers_arrive_over_real_http(
     client: httpx.Client, evidence: dict
 ) -> None:
     """Four markers in one frame, over the wire, as the Godot client sees it.
-
-    The unit suite already proves the detector finds all four. What only a live
-    process can show is that they survive the response model: every item is a
-    nested DetectionItem holding a nested BoxResponse, and a serialisation
-    mistake in that nesting would drop or flatten the array while every
-    in-process test kept passing.
     """
     image, grounds = synthetic.render_helipads(
         [((200, 200), 90), ((650, 250), 60), ((300, 680), 110), ((700, 700), 75)]
@@ -307,11 +258,6 @@ def _check_several_markers_arrive_over_real_http(
         all(item.get("class_name") == "helipad" for item in detections),
         f"class names {[item.get('class_name') for item in detections]}",
     )
-    # This scenario's declared coverage is "matching what the Godot client
-    # actually receives", and that client now refuses outright any response
-    # that does not say which class it was looking for. Without this check the
-    # service could stop declaring it and every gate here would stay green
-    # while the game went blind.
     _check(
         "the_live_response_declares_which_class_it_was_looking_for",
         body.get("target_class_name") == "helipad"
@@ -322,9 +268,6 @@ def _check_several_markers_arrive_over_real_http(
         f"target_class_name: {body.get('target_class_name')!r}",
     )
 
-    # Every ground-truth marker is matched by exactly one reported box, which is
-    # what "all of them" means - four boxes piled on one marker would satisfy a
-    # count on its own.
     matched = []
     for ground in grounds:
         overlapping = [
@@ -348,12 +291,6 @@ def _check_several_markers_arrive_over_real_http(
         f"matches per marker: {matched}",
     )
 
-    # Ranking is deliberately NOT asserted here. Every marker in this fixture
-    # scores exactly 1.0, and against equal keys a stable sort is identical in
-    # both directions - the check would pass with the ordering reversed. The
-    # unit suite covers ranking properly, on radii measured to score
-    # differently (110 -> 1.000000, 28 -> 0.979140, 18 -> 0.829120). What this
-    # live request adds is that all four survive the response model at all.
     _check(
         "the_headline_answer_is_one_of_the_reported_detections",
         body.get("box") in [item.get("box") for item in detections],
@@ -449,44 +386,18 @@ def _run(base_url: str, host: str, port: int, evidence: dict) -> None:
 
 def _reraise_as_system_exit(signum: int, _frame: object) -> None:
     """Give SIGTERM the same fate as SIGINT: an exception the try/finally sees.
-
-    Python's default SIGINT disposition already raises KeyboardInterrupt,
-    which is why the finally block below stops the uvicorn child on Ctrl-C
-    with no code of its own. SIGTERM has no such default - Python terminates
-    immediately - so without this handler a plain `kill <pid>` orphans the
-    child exactly like SIGKILL does, just with a signal that has no reason to.
     """
     raise SystemExit(128 + signum)
 
 
 def _actual_command() -> str:
-    """The invocation that produced this artifact, flags and all.
-
-    SCENARIO_COMMAND is the documented default; recording it unconditionally
-    would have every run claim to be the flagless one, so an artifact written
-    under --scenario-id E2E2 would name a command that writes E2E1.json
-    instead. A proof that names a different invocation is not proof of this
-    one.
-    """
+    """The invocation that produced this artifact, flags and all."""
     flags = " ".join(sys.argv[1:])
     return SCENARIO_COMMAND + (f" {flags}" if flags else "")
 
 
 def _requested_output() -> tuple[pathlib.Path, str]:
-    """Where to write, and under which scenario id.
-
-    Five sealed contracts across this repository all bind
-    test-output/E2E1.json, and four different commands write it - every
-    task so far has called its primary scenario E2E1. That is harmless while
-    each is run alone and actively harmful when they are not: in one full
-    regression sweep this script overwrote the Godot detection-bridge
-    scenario's artifact, and the record of why that scenario had failed was
-    gone before it could be read.
-
-    So a caller may ask for its own file. The default is untouched, because
-    changing it would mean the sealed contracts' own commands no longer
-    reproduce the artifacts they are bound to.
-    """
+    """Where to write, and under which scenario id."""
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument(
         "--evidence-name",
@@ -543,19 +454,6 @@ def main() -> int:
     ]
     evidence["server_launch_command"] = " ".join(server_command)
 
-    # Known limitation: a SIGKILL delivered to this script's own PID (not its
-    # process group) reaches this process before the `finally` block below can
-    # run, and no Python code can execute after that - the uvicorn child is
-    # orphaned, reparented, and keeps running. Confirmed reproducible; there is
-    # no userspace fix for a kill this script is never given the chance to
-    # see. SIGINT and SIGTERM are both unaffected and let `finally` run,
-    # verified by isolating each signal to this process's own PID and
-    # confirming the uvicorn child is gone afterward - SIGINT because Python's
-    # default disposition already raises KeyboardInterrupt, SIGTERM because
-    # _reraise_as_system_exit installs the same behaviour for it explicitly.
-    # An earlier version of this comment claimed SIGTERM was already safe
-    # without that handler; it was not, and nothing had tested it in
-    # isolation from SIGINT to notice.
     process = subprocess.Popen(
         server_command,
         cwd=str(SERVICE_DIR),
@@ -579,12 +477,6 @@ def main() -> int:
             output = process.stdout.read() if process.stdout else ""
             evidence["startup_output"] = output[-4000:]
     finally:
-        # uvicorn does not catch SIGTERM and exit(0); it dies BY the signal, so
-        # a graceful stop leaves returncode == -SIGTERM (POSIX convention), not
-        # 0. Checking only "wait() did not time out" cannot tell that apart
-        # from a crash: a handler that called os._exit(17) still returns
-        # promptly and was reported as clean by an earlier version of this
-        # check. Escalating to kill() is the one case genuinely not clean.
         process.terminate()
         try:
             process.wait(timeout=SHUTDOWN_TIMEOUT_SECONDS)

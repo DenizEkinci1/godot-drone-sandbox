@@ -1,22 +1,9 @@
 extends SceneTree
+## Two pads in view: each gets its own number, the chosen one is landed on,
+## cancel hands control back, and losing the chosen pad aborts. Needs a
+## window. Writes a JSON report to test-output/.
 ##
-## E2E1 - windowed end-to-end proof of the multi-target feature, run against
-## the shipped scene with a real rendering device. Writes machine-readable
-## proof to test-output/MULTI-TARGET-E2E1.json.
-##
-## What this covers that the headless gates cannot: the boxes and their numbers
-## are real drawn pixels in a real window, the enlarged panels are measured
-## where they actually land rather than where the layout arithmetic says they
-## should, and the whole chain from the detection client's published set through
-## the overlay, the HUD prompt and the autopilot runs in the scene the game
-## ships rather than in a stub assembled for the test.
-##
-## The detection client's polling is switched off and its published set is
-## driven directly. That is deliberate: this scenario is about what the game
-## does with a set of detections, and standing up the Python service here would
-## make the proof depend on a second process being installed and reachable.
-## The service's own end of the contract is proven separately, over real HTTP,
-## by services/helipad-detector/tests/e2e_live_service.py.
+##   bash tools/godot.sh --path . --script res://tests/multi_target_scenario.gd
 
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EVIDENCE_PATH := "res://test-output/MULTI-TARGET-E2E1.json"
@@ -59,9 +46,6 @@ func _run() -> void:
 	)
 	_evidence["screen_size"] = [configured.x, configured.y]
 
-	# A rendering device is the whole point of this scenario. Without one the
-	# pixel and layout assertions below would be checking an undrawn tree, so it
-	# fails closed rather than reporting a pass it did not earn.
 	_check("the_scenario_really_has_a_rendering_device",
 		DisplayServer.get_name() != "headless",
 		"display server is %s" % DisplayServer.get_name())
@@ -104,11 +88,6 @@ func _run() -> void:
 	_finish()
 
 
-## The enlarged pair, measured where they actually land in a real window.
-##
-## Arithmetic is not enough here: the panels hide themselves when they do not
-## fit, so a layout that silently vanished would satisfy any check that only
-## compared numbers it computed itself.
 func _the_enlarged_panels_clear_the_hud(main: Node) -> void:
 	var hud_layer := main.get_node("HUD")
 	var fpv := hud_layer.get_node("FpvPanel") as Control
@@ -135,12 +114,6 @@ func _the_enlarged_panels_clear_the_hud(main: Node) -> void:
 		not fpv_rect.intersects(history_rect),
 		"FPV %s, history %s" % [str(fpv_rect), str(history_rect)])
 
-	# The persistent HUD, which is what invariant 7 names. The settings menu is
-	# a centred modal and is excluded there by the user's own decision.
-	# The auto-landing status band is named by invariant 7 too. It only exists
-	# while it has something to say, so it is raised here rather than measured
-	# as an empty rect - an unmeasured element in an overlap check is a gap, not
-	# a pass.
 	var band := hud_layer.get_node_or_null("AutoLandingHud") as Control
 	var band_rect := Rect2()
 	if band != null:
@@ -239,10 +212,6 @@ func _two_pads_are_drawn_with_their_own_numbers(
 	_check("every_number_is_drawn_inside_the_feed_panel", inside,
 		"all %d labels inside %s" % [first.size(), str(panel_rect)] if inside else "a label fell outside %s" % str(panel_rect))
 
-	# Each label must sit beside its OWN box. Nothing checked this before, and
-	# stacking every label on the first box passed both gates - which would put
-	# the label reading "2" on pad 1, telling the player to press the key that
-	# lands them somewhere else.
 	var overlay_control := overlay as Control
 	var misplaced: Array = []
 	for index in mini(labels.size(), first.size()):
@@ -301,10 +270,6 @@ func _a_chosen_pad_is_the_one_landed_on(
 		line.begins_with(HudScript.PROMPT_PREFIX) and line.contains("[1]"),
 		"line = \"%s\"" % line)
 
-	# The KEY, through the viewport - not select() called directly. This check is
-	# named for the key press and the README cites this gate for exactly that,
-	# so calling the method behind it proved the wrong half: the dispatch from
-	# the digit to the pad was what went unwatched for four review passes.
 	await _press(KEY_1)
 	_check("the_number_key_starts_the_landing",
 		autopilot.is_running() and autopilot.get_selected_number() == 1,
@@ -313,10 +278,6 @@ func _a_chosen_pad_is_the_one_landed_on(
 			autopilot.get_selected_number()])
 	var chosen := ground.global_position
 
-	# Reported on the same 0.4 s cadence the Phase 7 scenario proved a landing
-	# on, advanced by physics frames alone. Reporting every rendered frame
-	# instead starves the approach: it hovers just outside the 2 m descent
-	# radius long enough for the no-progress watchdog to abort it.
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
 	var elapsed := 0.0
 	var since := 0.4
@@ -330,9 +291,6 @@ func _a_chosen_pad_is_the_one_landed_on(
 			var box := _live_box(rig, ground)
 			if box.size != Vector2i.ZERO:
 				items.append(_detection(box, 0.9, 1))
-			# The roof pad goes in alongside it whenever it is in shot, so
-			# nothing about this landing can be explained by the autopilot only
-			# ever knowing about one pad.
 			var other := _live_box(rig, roof)
 			if other.size != Vector2i.ZERO:
 				items.append(_detection(other, 0.8, 2))
@@ -521,7 +479,7 @@ func _publish(client: Node, boxes: Array) -> Array:
 func _detection(
 	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
 ) -> Object:
-	# See the unit gate's helper: the identity defaults to the number, so a pad
+	# See the unit test's helper: the identity defaults to the number, so a pad
 	# reported as "1" twice really is the same pad.
 	return ClientScript.TrackedDetection.new(
 		box, confidence, number, number if track_id < 0 else track_id
@@ -535,26 +493,11 @@ func _place(
 	drone.global_transform = Transform3D(Basis.looking_at(facing, Vector3.UP), position)
 	drone.velocity = Vector3.ZERO
 	rig.fpv_pitch_degrees = pitch
-	# PHYSICS frames, not rendered ones. A transform written from outside the
-	# physics step leaves a stale collider behind for a frame, and settling on
-	# process frames alone let a landing begin from a pose the physics world had
-	# not caught up with - which showed up as a touchdown 6.89 m from the pad
-	# centre where the same pose settled on physics frames lands inside 2 m.
 	for _frame in range(6):
 		await physics_frame
 	await process_frame
 
 
-## The box the detector would publish for a pad from where the camera is now,
-## clipped to the feed, or an empty Rect2i when the pad is not in shot.
-##
-## Byte-identical to the single-target scenario's own version, deliberately. An
-## earlier draft here truncated the clipped rect into a Rect2i instead of
-## rounding it, which biases the box centre by up to a pixel in a fixed
-## direction - and since the estimator casts its ray through that centre, the
-## bias accumulated over an 18 s approach into a touchdown 6.89 m from the pad
-## instead of 1.76 m. Two scenarios measuring the same landing must measure it
-## the same way.
 func _live_box(rig: Node3D, helipad: Node3D) -> Rect2i:
 	var camera := rig.get_node("FpvViewport/FpvCamera") as Camera3D
 	var viewport := rig.get_node("FpvViewport") as SubViewport
@@ -587,10 +530,6 @@ func _finish() -> void:
 	_evidence["checks"] = _checks
 	_evidence["failures"] = _failures
 	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
-	# The contract's closeout binding reads this field back from the artifact
-	# itself, not only from the printed summary line - so the artifact has to
-	# say PASS/FAIL on its own rather than leaving a reader to infer it from
-	# failures being empty.
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
 	if not _write_evidence():
 		_failures.append("evidence artifact could not be written and read back")

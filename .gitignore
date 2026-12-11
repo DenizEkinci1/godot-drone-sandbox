@@ -10,8 +10,10 @@
 # macOS
 .DS_Store
 
-# Test reports (regenerated, not source)
-test-output/
+# Reports and screenshots written by the tests. The .gdignore keeps Godot
+# from importing them.
+/test-output/*
+!/test-output/.gdignore
 
 # Python service virtual environment and caches
 services/helipad-detector/.venv/
@@ -19,7 +21,5 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# YOLO model weights downloaded at runtime by the ultralytics library - never
-# committed, matching the classical backend's own "no binary artifacts in
-# source control" convention.
+# YOLO weights, downloaded by ultralytics on first use.
 services/helipad-detector/*.pt

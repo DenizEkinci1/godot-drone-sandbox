@@ -1,11 +1,6 @@
 extends SceneTree
-##
-## E2E2 - integrated flight scenario against the real assembled world.
-##
-## Loads res://scenes/main.tscn into a live SceneTree, flies it with the real
-## InputMap actions, and checks the things that only exist once ground, blocks,
-## helipad, drone and HUD are wired together. Writes machine-readable proof to
-## test-output/E2E2.json.
+## Flies the assembled main scene with the real input actions and checks the
+## world, the drone and the HUD together. Writes a JSON report to test-output/.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd
 
@@ -23,15 +18,6 @@ const DEFAULT_SCENARIO_ID := "E2E2"
 const DEFAULT_RESULT_LABEL := "SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --headless --path . --script res://tests/flight_scenario.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Every gate a borrowing contract runs carries this pair, under one rule: a gate
-## run under a borrowing contract writes under that contract's namespace. The
-## default is left exactly as it was, so the owning contract's own flagless
-## reproduction command is untouched. Review pass 12 found four FG5 members
-## writing their owners' sealed artifacts while only two had the flag; this gate
-## is in FG3 and had the same exposure, which is the group the pass-12 finding
-## did not name.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -40,8 +26,7 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record. A run told to write somewhere else is
-## not the owning contract's scenario and must not claim to be it.
+## Scenario id for the report. A run with a custom report name uses its own.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -52,7 +37,7 @@ func _requested_scenario_id() -> String:
 	return DEFAULT_SCENARIO_ID
 
 
-## The invocation that produced this artifact, flags and all.
+## The command that produced this report, flags included.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -64,8 +49,7 @@ func _evidence_path() -> String:
 	return "res://test-output/%s" % _requested_evidence_name()
 
 
-## The result line's prefix: unchanged for the flagless run, so the owning
-## contract's logs read as they always did.
+## Prefix of the result line. A run with a custom report name uses its id.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return DEFAULT_RESULT_LABEL
@@ -196,17 +180,9 @@ func _boost_raises_the_speed_ceiling(drone: DroneScript) -> void:
 func _hud_reports_what_the_controller_holds(drone: DroneScript, hud: Node) -> void:
 	drone.reset_to_spawn()
 	await _advance(2)
-	# Sample while the speed is pinned at the cruise ceiling. The HUD redraws in
-	# _process and the controller moves in _physics_process, so during
-	# acceleration or deceleration the label is legitimately one frame behind;
-	# in a steady state the two must agree exactly, and a frozen label still
-	# fails because it would read 0.0 while the drone cruises.
 	Input.action_press("move_forward")
 	await _advance(200)
 	await process_frame
-	# Assert on the Label the player actually sees, not on a recomputation: a
-	# frozen readout must fail this. The format string stays defined only in
-	# drone_hud.gd, so this test cannot drift from it either.
 	var label := hud.get_node("Readout") as Label
 	var on_screen := label.text
 	var computed := str(hud.get_readout_text())
@@ -298,13 +274,6 @@ func _a_block_stops_forward_flight(
 	_release_all()
 
 
-## A tree must block the drone where the tree is *drawn*, and nowhere else.
-##
-## Two rules keep this honest. Expectations come from the trunk and leaf meshes,
-## never from the colliders under test, so a phantom collider cannot move the
-## test lane along with itself. And dimensions are compared after node scale, so
-## a collider cannot be inflated by scaling the node while its shape resource
-## still reads the right number.
 func _tree_collision_follows_the_drawn_tree(
 	main: Node, drone: DroneScript, hull: CylinderShape3D
 ) -> void:
@@ -497,9 +466,6 @@ func _scaled_height(node: Node3D, height: float) -> float:
 	return height * absf(node.global_transform.basis.get_scale().y)
 
 
-## Flies straight at the tree axis at one height and requires the stop distance
-## to match the drawn radius plus the drone hull, within a tolerance that admits
-## a slightly generous collider but not a phantom one.
 func _head_on_stop_matches_the_drawing(
 	drone: DroneScript,
 	tree: Node3D,
@@ -597,9 +563,6 @@ func _finish() -> void:
 	_evidence["command"] = _actual_command()
 	_evidence["real_runtime"] = true
 	_evidence["mock_only"] = false
-	# entrypoint: the declared main scene loaded by the real engine.
-	# business-authority: DroneController drives every assertion above.
-	# persistence: this proof is written to disk and read back before exiting.
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
 	_evidence["persistence_scope"] = (
 		"Filesystem only: this scenario writes its proof artifact and reads it back, "
@@ -621,9 +584,6 @@ func _finish() -> void:
 	quit(1 if _failures.size() > 0 else 0)
 
 
-## Writes the proof and reads it back. Returns false if either step fails, so an
-## unwritable evidence directory fails the gate instead of leaving a green
-## result pointing at an absent or stale artifact.
 func _write_evidence() -> bool:
 	var absolute := ProjectSettings.globalize_path(_evidence_path())
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())

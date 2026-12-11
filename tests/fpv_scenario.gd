@@ -1,12 +1,7 @@
 extends SceneTree
-##
-## E2E1 - FPV wiring scenario, headless.
-##
-## Loads the assembled game scene and proves the parts of the FPV feature that
-## do not need a drawn frame: where the rig hangs, that the panel is in the HUD
-## and clear of the existing readout, that the chase camera still owns the
-## screen, that the shader really compiles, and that capture degrades to an
-## empty buffer instead of blocking when there is no rendering device.
+## FPV wiring in the assembled scene: rig mount, panel placement, shader
+## compile and capture without a rendering device. Writes a JSON report to
+## test-output/.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd
 
@@ -16,15 +11,6 @@ const DEFAULT_SCENARIO_ID := "E2E1"
 const DEFAULT_RESULT_LABEL := "FPV_SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --headless --path . --script res://tests/fpv_scenario.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Every gate a borrowing contract runs carries this pair, under one rule: a gate
-## run under a borrowing contract writes under that contract's namespace. The
-## default is left exactly as it was, so the owning contract's own flagless
-## reproduction command is untouched. Review pass 12 found four FG5 members
-## writing their owners' sealed artifacts while only two had the flag; this gate
-## is in FG3 and had the same exposure, which is the group the pass-12 finding
-## did not name.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -33,8 +19,7 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record. A run told to write somewhere else is
-## not the owning contract's scenario and must not claim to be it.
+## Scenario id for the report. A run with a custom report name uses its own.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -45,7 +30,7 @@ func _requested_scenario_id() -> String:
 	return DEFAULT_SCENARIO_ID
 
 
-## The invocation that produced this artifact, flags and all.
+## The command that produced this report, flags included.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -57,8 +42,7 @@ func _evidence_path() -> String:
 	return "res://test-output/%s" % _requested_evidence_name()
 
 
-## The result line's prefix: unchanged for the flagless run, so the owning
-## contract's logs read as they always did.
+## Prefix of the result line. A run with a custom report name uses its id.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return DEFAULT_RESULT_LABEL
@@ -93,10 +77,6 @@ func _run() -> void:
 	_evidence["godot_version"] = Engine.get_version_info()["string"]
 	_evidence["display_server"] = DisplayServer.get_name()
 
-	# A headless root viewport is 64x64, which would push any right-anchored
-	# control off screen and make the layout assertions meaningless. The window
-	# is sized to the project's configured resolution so the panel geometry is
-	# checked against the same screen the game actually runs at.
 	var configured := Vector2i(
 		int(ProjectSettings.get_setting("display/window/size/viewport_width", 1280)),
 		int(ProjectSettings.get_setting("display/window/size/viewport_height", 720)),
@@ -226,15 +206,6 @@ func _the_panel_behaves_across_window_sizes(
 	var offences: Array[String] = []
 	var hidden_at: Array[int] = []
 	var visible_at: Array[int] = []
-	# Widths with room for the panel beside the space reserved for the HUD.
-	#
-	# Derived from the panel's own exports rather than listed. This was a fixed
-	# list once, written when the feed was 320x180, and it went stale the moment
-	# the feed grew to 480x270: at an 800 px window the enlarged panel genuinely
-	# does not fit beside the 340 px reserved for the readout, so it hides
-	# itself - which is the behaviour it was built to have, not a fault. A list
-	# cannot tell those two apart; this arithmetic can, and it is the panel's
-	# own arithmetic.
 	var border: float = float(panel.get("border_width"))
 	var outer_width: float = float((panel.get("panel_size") as Vector2i).x) + border * 2.0
 	var margin_x: float = float((panel.get("panel_margin") as Vector2i).x)
@@ -318,7 +289,7 @@ func _the_panel_drives_the_shader_from_its_exports(panel: Control) -> void:
 	}
 
 
-## A shader with a syntax error still loads as a resource, so the static gate
+## A shader with a syntax error still loads as a resource, so static_check
 ## cannot catch it. A failed compile exposes no uniforms, which this can.
 func _the_shader_compiles_and_exposes_its_uniforms() -> void:
 	var shader := load("res://shaders/fpv_scanline.gdshader") as Shader

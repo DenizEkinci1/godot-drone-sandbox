@@ -1,15 +1,9 @@
-"""Unit gate for the detection authority.
+"""Tests for the classical detector.
 
-Two rules shape this file. Positives are judged by overlap against ground
-truth, never by "something came back". And every tunable has a case that
-changes the outcome it names, in the direction it names, because a setting
-nothing exercises is a setting nobody can trust.
-
-The negative set deliberately includes shapes that pass one rule and fail the
-other: a red disc with no white is round but not red-and-white, a red square is
-red-and-white but not round. Without both classes the two factors in the
-confidence could be replaced by either one alone and the suite would not
-notice.
+Positives are judged by overlap with ground truth, not just "something was
+found". Every setting has a case where changing it changes the result. The
+negatives include shapes that pass one rule and fail the other (a red disc
+with no white, a red square with white), so both rules are needed.
 """
 
 from __future__ import annotations
@@ -117,12 +111,7 @@ def test_images_without_a_marker_return_an_empty_result(label, render):
 
 
 def test_both_confidence_factors_can_refuse_on_their_own():
-    """Neither rule may be redundant.
-
-    A round red disc with no white fails only the colour rule; a red square
-    ringed by white fails only the shape rule. If either factor were dropped,
-    one of these two would be accepted.
-    """
+    """Neither rule may be redundant."""
     round_but_not_red_white = detect_helipad(
         synthetic.encode_png(synthetic.render_red_disc_without_white())
     )
@@ -132,22 +121,11 @@ def test_both_confidence_factors_can_refuse_on_their_own():
         "this case must pass the shape rule, or it is not testing the colour rule"
     )
     assert not red_white_but_not_round.found
-    # A square is now refused before it is scored: its contour deviates so far
-    # from any fitted ellipse that no candidate survives, so there is nothing
-    # left to carry a score. Either outcome proves the shape rule refused it,
-    # which is what this case is for.
     assert red_white_but_not_round.scores.get("shape_score", 0.0) == 0.0
 
 
 def test_the_reported_box_covers_the_white_rim_not_only_the_red_ring():
-    """The box must describe the marker, not its red part.
-
-    The red ring is 0.90 of the marker, so reporting the red contour's box
-    alone still scores 0.81 IoU and comes within a couple of pixels of a naive
-    width check. The bar is therefore set against the known geometry: the box
-    must reach within 5 percent of the true marker width, which the red core
-    at 0.90 cannot.
-    """
+    """The box must describe the marker, not its red part."""
     radius = 150
     image, ground = synthetic.render_helipad(radius=radius)
     detection = detect_helipad(synthetic.encode_png(image))
@@ -161,11 +139,7 @@ def test_the_reported_box_covers_the_white_rim_not_only_the_red_ring():
 
 
 def test_a_bright_background_does_not_inflate_the_box():
-    """White that never ends is a background, not a rim.
-
-    Growing the box to the search limit here would be confidently wrong; the
-    detector falls back to the red core instead.
-    """
+    """White that never ends is a background, not a rim."""
     image, ground = synthetic.render_helipad(background_bgr=(238, 240, 244))
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -176,7 +150,8 @@ def test_a_bright_background_does_not_inflate_the_box():
 
 
 def _marker_on_white_pad(pad_size: int) -> tuple[np.ndarray, synthetic.Ground]:
-    """A marker painted inside a white landing square, the common presentation."""
+    """A marker painted inside a white landing square, the common presentation.
+    """
     import cv2
 
     marker, ground = synthetic.render_helipad(radius=120)
@@ -192,12 +167,7 @@ def _marker_on_white_pad(pad_size: int) -> tuple[np.ndarray, synthetic.Ground]:
 
 @pytest.mark.parametrize("pad_size", [260, 300, 340, 380, 420, 470])
 def test_a_marker_inside_a_white_landing_square_keeps_its_own_box(pad_size):
-    """The box must not grow into the surface the marker is painted on.
-
-    An earlier version reported the whole square: IoU fell to 0.325 at a 420 px
-    pad while still answering found with full confidence, which is worse than
-    answering nothing.
-    """
+    """The box must not grow into the surface the marker is painted on."""
     pad, ground = _marker_on_white_pad(pad_size)
     detection = detect_helipad(synthetic.encode_png(pad))
     assert detection.found
@@ -205,13 +175,7 @@ def test_a_marker_inside_a_white_landing_square_keeps_its_own_box(pad_size):
 
 
 def test_a_marker_with_an_unusually_thick_rim_is_clipped_to_its_red_core():
-    """A documented limit, measured rather than assumed.
-
-    A rim and a surface the marker sits on are geometrically the same thing, so
-    the bound that protects against landing squares also clips a rim reaching
-    more than a quarter past the red core. The box then under-covers the marker
-    rather than over-covering it, which is the safer direction.
-    """
+    """A documented limit, measured rather than assumed."""
     image, ground = synthetic.render_helipad(red_fraction=0.62)
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -224,15 +188,7 @@ def test_a_marker_with_an_unusually_thick_rim_is_clipped_to_its_red_core():
 
 
 def test_a_solid_red_disc_on_white_is_reported_as_a_marker():
-    """A known limit of the rules as the contract states them.
-
-    A solid red disc is round and it is ringed by white, so both rules accept
-    it. Telling it from a real marker needs a ring-structure test, and that was
-    measured and rejected: the red fill fraction is 0.749 on the real render but
-    1.000 at a tenth scale because the ring closes up, so the test would cost
-    small and distant markers. Pinned here so the behaviour is visible rather
-    than surprising, and carried into the README limitations in STEP-3.
-    """
+    """A known limit of the rules: a solid red disc on white passes."""
     import cv2
 
     image = np.full((480, 480, 3), synthetic.WHITE_BGR, np.uint8)
@@ -242,21 +198,12 @@ def test_a_solid_red_disc_on_white_is_reported_as_a_marker():
         "the solid disc is no longer accepted: the limitation has been lifted, so the "
         "README and the contract need updating rather than this test relaxing"
     )
-    # The consequence worth pinning is the ranking, not just the verdict: on a
-    # light surface the service prefers a plain red dot to a real marker it can
-    # barely see.
     dimmed = synthetic.scale_channel(TestDegradation._real_marker(), 2, 0.55)
     assert detection.confidence > detect_helipad(synthetic.encode_png(dimmed)).confidence
 
 
 def test_a_marker_on_a_white_stripe_keeps_its_own_box():
-    """Which dimension the reach bound reads is load-bearing.
-
-    The region here is long and narrow. Measuring its reach by the smaller
-    dimension would let the box run the whole length of the stripe, and the
-    rest of the suite cannot tell the two apart because every other region is
-    roughly square.
-    """
+    """Which dimension the reach bound reads is load-bearing."""
     image, ground = synthetic.render_helipad_on_white_stripe()
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -268,15 +215,7 @@ def test_a_marker_on_a_white_stripe_keeps_its_own_box():
 
 
 def test_a_hard_edged_annulus_does_not_return_its_own_hole_as_the_marker():
-    """The seed-lands-on-background branch, with a fixture that reaches it.
-
-    Component 0 is the background, and its bounding box is the box of the
-    background pixels - for a hole enclosed by red, a small box that passes
-    the reach bound and gets returned as the marker. Anti-aliased fixtures
-    hide this: their soft outer edge joins the background component and
-    inflates its box until it coincides with the red contour's own. This
-    guard was deleted once on the strength of exactly that coincidence.
-    """
+    """The seed-lands-on-background branch, with a fixture that reaches it."""
     image, ground = synthetic.render_hard_edged_annulus_on_white()
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -289,13 +228,7 @@ def test_a_hard_edged_annulus_does_not_return_its_own_hole_as_the_marker():
 
 
 def test_a_marker_whose_ring_fragments_is_still_found():
-    """What the morphological close is for.
-
-    Deleting the close used to leave the whole suite green, because on every
-    other fixture the largest red fragment still cleared roundness by itself.
-    Here the raw mask holds 7 external contours and none of them is round;
-    the close rejoins them into one.
-    """
+    """What the morphological close is for."""
     image, ground = synthetic.render_helipad_with_a_fragmented_ring()
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found, (
@@ -306,12 +239,7 @@ def test_a_marker_whose_ring_fragments_is_still_found():
 
 
 def test_a_marker_on_a_vertical_stripe_keeps_its_own_box():
-    """The horizontal stripe turned on its side.
-
-    Measured, the horizontal fixture alone is passed by any formula that reads
-    the region's width - width-only and the mean of both included. This one is
-    passed by anything that reads the height. Neither alone pins the rule.
-    """
+    """The horizontal stripe turned on its side."""
     image, ground = synthetic.render_helipad_on_vertical_white_stripe()
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -323,13 +251,7 @@ def test_a_marker_on_a_vertical_stripe_keeps_its_own_box():
 
 
 def test_a_marker_on_a_snug_white_pad_keeps_its_own_box():
-    """A region whose mean dimension slips under the bound.
-
-    Both stripes are lopsided enough that averaging the region's two
-    dimensions still overshoots the bound and falls back correctly. Measured,
-    this pad's mean lands at 99.0 against a bound of 101.4 while its larger
-    dimension lands at 107.5, so it is the case that separates the two.
-    """
+    """A region whose mean dimension slips under the bound."""
     image, ground = synthetic.render_helipad_on_a_short_white_pad()
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -340,12 +262,7 @@ def test_a_marker_on_a_snug_white_pad_keeps_its_own_box():
 
 
 def test_a_negative_makes_no_claim_about_a_box_it_does_not_have():
-    """box_is_red_core is None when there is no box.
-
-    It used to be False on most negatives and True on some - a red square
-    reports True - which reads as a claim about a box that does not exist.
-    STEP-2 serialises this field straight into the response.
-    """
+    """box_is_red_core is None when there is no box."""
     for label, render in NEGATIVES:
         payload = synthetic.encode_png(render())
         answer = detect_helipad(payload).as_dict()
@@ -364,12 +281,7 @@ def test_the_response_says_when_the_box_fell_back_to_the_red_core():
 
 
 def test_a_marker_running_off_the_frame_is_not_reported():
-    """A documented limit rather than a silent one.
-
-    A clipped marker is not a circle any more, so the shape rule refuses it.
-    The service reports nothing rather than a box for a shape it cannot
-    measure, and the README says so.
-    """
+    """A documented limit rather than a silent one."""
     detection = detect_helipad(synthetic.encode_png(synthetic.render_clipped_helipad()))
     assert not detection.found, (
         "a clipped marker is now found: the limitation may have been lifted, so the README "
@@ -396,21 +308,7 @@ def test_detection_is_deterministic():
 
 
 def test_the_strongest_candidate_wins_when_two_markers_are_present():
-    """The selection rule, asserted in one direction only.
-
-    This used to splice at x=240, which cut the large marker's disc (it spans
-    x 40..260) so that it scored 0.7679 against the small marker's 0.8222 and
-    the detector returned the *small* one. The assertion was a disjunction -
-    `IoU >= MIN_IOU or box.width < 120` - whose two halves covered opposite
-    outcomes, so it stayed green either way. Splicing at 300 leaves both discs
-    whole.
-
-    The weaker marker is radius 18 rather than 45. At 45 both now score exactly
-    1.0 and the ranking the test depends on does not exist: the size-aware
-    deviation ceiling deliberately stopped penalising a marker for being small,
-    so size alone no longer separates two otherwise identical markers. 18 is
-    small enough that its rasterisation noise still costs it something real.
-    """
+    """The selection rule, asserted in one direction only."""
     image, ground = synthetic.render_helipad(centre=(150, 240), radius=110)
     smaller, small_ground = synthetic.render_helipad(centre=(370, 240), radius=18)
     image[:, 300:] = smaller[:, 300:]
@@ -431,22 +329,11 @@ def test_the_strongest_candidate_wins_when_two_markers_are_present():
 
 
 class TestDegradation:
-    """The real render put through what a real image goes through.
-
-    The first roundness metric passed at full size, failed at 0.75x, passed
-    again at 0.50x and failed at JPEG quality 30 by a thousandth. A single
-    measurement cannot show that; a matrix can.
-    """
+    """The real render put through what a real image goes through."""
 
     @staticmethod
     def _real_marker():
-        """The committed top-down render.
-
-        This used to read the engine's evidence directory, which is gitignored,
-        so every test in this class skipped silently on any machine but the one
-        that produced it - and those are the tests the roundness metric was
-        chosen on. The fixture is committed; a missing one is now a failure.
-        """
+        """The committed top-down render."""
         import cv2
 
         path = pathlib.Path(__file__).resolve().parent / "fixtures" / "helipad_top_down.png"
@@ -491,14 +378,6 @@ class TestDegradation:
 
 class TestRealGodotRenders:
     """The same overlap and absence assertions, against real rendered frames.
-
-    Every other positive in this file is synthetic: drawn circles whose ground
-    truth is exact by construction. These three are real Godot renders, and
-    their ground truth comes from a different, independent source for each -
-    camera-geometry projection for the marker's box, an HSV colour-threshold
-    scan of the actual pixels for the two absences - recorded with its
-    derivation in fixtures/ground_truth.json rather than inferred from the
-    detector under test.
     """
 
     @staticmethod
@@ -545,14 +424,7 @@ class TestRealGodotRenders:
 
 
 class TestTheRedCoreFlagIsAPathHintNotAnAccuracyClaim:
-    """What box_is_red_core does and does not tell a caller.
-
-    Along one axis the flag tracks accuracy well: shrinking the red core makes
-    the fallback fire and the box under-cover, and the flag says so. Along the
-    pad-width axis it carries no accuracy information at all, which is the
-    limit worth pinning, because a landing controller reading False as "exact"
-    would be misled.
-    """
+    """What box_is_red_core does and does not tell a caller."""
 
     def test_the_flag_flips_without_accuracy_changing(self):
         near, ground = synthetic.render_helipad_on_a_white_pad(265)
@@ -573,10 +445,6 @@ class TestTheRedCoreFlagIsAPathHintNotAnAccuracyClaim:
         image, ground = synthetic.render_helipad_on_a_white_pad(265)
         detection = detect_helipad(synthetic.encode_png(image))
         assert detection.scores["box_is_red_core"] is False
-        # Measured, the over-cover is 10.42% against Ground's 2*radius
-        # convention, 9.96% against the marker's hard core and 9.05% against
-        # its full drawn extent. The bar sits below all three: the limit this
-        # pins is real under any of them, and it used to pass by one pixel.
         assert detection.box.width > ground.width * 1.05, (
             f"box {detection.box.width} no longer over-covers the marker's {ground.width} "
             "while reporting False; if the box tightened, the flag may now be safe to "
@@ -585,12 +453,7 @@ class TestTheRedCoreFlagIsAPathHintNotAnAccuracyClaim:
 
 
 class TestDocumentedColourLimits:
-    """Where the colour floors give up, pinned so it cannot drift silently.
-
-    Lowering the floors to reach further was measured and rejected: at a white
-    value floor of 110 the grass background itself reads as white and two
-    negatives that prove the colour rule become false positives.
-    """
+    """Where the colour floors give up, pinned so it cannot drift silently."""
 
     @staticmethod
     def _real_marker():
@@ -652,7 +515,8 @@ class TestSettingsAreValidated:
 
 
 class TestDecodeFailures:
-    """Every unusable input must arrive as the typed error, never as a crash."""
+    """Every unusable input must arrive as the typed error, never as a crash.
+    """
 
     def test_empty_bytes_are_rejected(self):
         with pytest.raises(ImageDecodeError, match="empty"):
@@ -679,10 +543,6 @@ class TestDecodeFailures:
             detect_helipad(synthetic.encode_png(synthetic.render_helipad()[0]), settings)
 
     def test_a_header_declaring_a_huge_image_is_refused_before_decoding(self):
-        # 68 bytes claiming 60000x60000. Refusing it after the decoder has
-        # returned would still answer correctly but only after the decoder had
-        # tried to allocate it, so the message has to say the size was read
-        # from the header rather than from a decoded array.
         payload = _png_declaring(60000, 60000)
         assert len(payload) < 200
         with pytest.raises(ImageDecodeError, match="declares 60000 by 60000"):
@@ -690,7 +550,9 @@ class TestDecodeFailures:
 
     @staticmethod
     def _jpeg_declaring_30000_square(fill_bytes: int = 0, prefix: bytes = b"") -> bytes:
-        """A small JPEG whose SOF claims 30000x30000, optionally behind markers."""
+        """A small JPEG whose SOF claims 30000x30000, optionally behind
+        markers.
+        """
         import cv2
 
         ok, buffer = cv2.imencode(".jpg", synthetic.render_helipad(radius=40)[0])
@@ -726,16 +588,7 @@ class TestDecodeFailures:
         ],
     )
     def test_parameterless_markers_before_the_sof_do_not_defeat_the_guard(self, prefix, label):
-        """The class the fill-byte fix did not cover.
-
-        TEM, the restart markers, SOI and EOI carry no length field, and 0x00
-        is not a marker at all but a stuffed zero inside entropy-coded data.
-        Reading a two-byte length after any of them walks into the data and
-        loses the SOF. Measured before the fix: TEM and the stuffed zero each
-        made the parser return None while libjpeg decoded the file anyway, so
-        an 8 KB payload declaring 30000x30000 reached the decoder and took
-        peak RSS from 67 MB to 4758 MB before the backstop refused it.
-        """
+        """The class the fill-byte fix did not cover."""
         payload = self._jpeg_declaring_30000_square(prefix=prefix)
         assert declared_dimensions(payload) == (30000, 30000), (
             f"{label} before the SOF defeated the header parser"
@@ -751,15 +604,7 @@ class TestDecodeFailures:
     def test_a_malformed_segment_length_does_not_defeat_the_guard(
         self, marker, declared_length, label
     ):
-        """The third member of this bug class, and the widest.
-
-        libjpeg's skip_variable subtracts the length field's own two bytes and
-        skips what is left, so a segment declaring length 0 or 1 costs it zero
-        payload bytes and it resyncs onto the real SOF. Returning None here
-        instead left 36 live bypasses - every APPn, COM and DNL at length 0 or
-        1 - each of which sent an 8 KB payload declaring 30000x30000 to the
-        decoder. The parser must not give up where the decoder carries on.
-        """
+        """The third member of this bug class, and the widest."""
         segment = bytes([0xFF, marker]) + declared_length.to_bytes(2, "big")
         payload = self._jpeg_declaring_30000_square(prefix=segment)
         assert declared_dimensions(payload) == (30000, 30000), (
@@ -770,28 +615,14 @@ class TestDecodeFailures:
 
     @pytest.mark.parametrize("fill_bytes", [1, 2, 5])
     def test_fill_bytes_before_the_sof_do_not_defeat_the_pre_decode_guard(self, fill_bytes):
-        """Fill bytes are legal JPEG (T.81 B.1.1.2) and libjpeg skips them.
-
-        A scanner that steps two bytes past a fill byte swallows the marker
-        code that follows it, resyncs into the entropy data and never finds
-        the SOF. The header then reads as unreadable, the pre-decode guard is
-        skipped, and this 8 KB payload is handed to the decoder to allocate
-        900,000,000 pixels from - the exact allocation the guard exists to
-        refuse. The decoder skips the fill bytes even though the parser did
-        not, so the two must agree.
-        """
+        """Fill bytes are legal JPEG (T.81 B.1.1.2) and libjpeg skips them."""
         payload = self._jpeg_declaring_30000_square(fill_bytes=fill_bytes)
         assert declared_dimensions(payload) == (30000, 30000)
         with pytest.raises(ImageDecodeError, match="declares 30000 by 30000"):
             detect_helipad(payload)
 
     def test_a_png_whose_first_chunk_is_not_ihdr_is_not_read(self):
-        """The header parser refuses to guess when the layout is not PNG's.
-
-        Uncovered until now, in the guard the whole pre-decode defence rests
-        on: three of its branches had zero hits across the suite, including
-        the one the malformed-length fix depends on.
-        """
+        """The header parser refuses to guess when the layout is not PNG's."""
         payload = bytearray(_png_declaring(64, 64))
         payload[12:16] = b"JUNK"
         assert declared_dimensions(bytes(payload)) is None
@@ -803,44 +634,18 @@ class TestDecodeFailures:
 
     def test_the_scan_resyncs_past_bytes_that_are_not_markers(self):
         """The byte-at-a-time resync, which the malformed-length fix relies on.
-
-        Advancing past a bad segment lands the scan in the middle of data
-        rather than on a marker, so the parser has to walk forward a byte at
-        a time to find the next 0xFF. Without that it would stop dead exactly
-        where the fix is supposed to keep it going.
         """
         payload = self._jpeg_declaring_30000_square(prefix=b"\x00\x11\x22\x33")
         assert declared_dimensions(payload) == (30000, 30000)
 
     def test_a_decoder_level_failure_arrives_as_the_typed_error(self):
-        """The `except cv2.error` arm.
-
-        max_decoded_pixels has no upper bound, so raising it past OpenCV's own
-        2**30 ceiling is a legal configuration. A PNG declaring 40000x40000
-        then clears the declared-size check and makes imdecode raise rather
-        than return None. Nothing is allocated, so this costs milliseconds.
-
-        The first version of this test patched IHDR in place without
-        recomputing the chunk CRC, so libpng refused it as corrupt, imdecode
-        returned None and the assertion passed through the `image is None`
-        branch - green while the arm it named ran zero times. _png_declaring
-        builds a CRC-correct header, which is what actually reaches it.
-        """
+        """The `except cv2.error` arm."""
         settings = dataclasses.replace(DEFAULTS, max_decoded_pixels=2_000_000_000)
         with pytest.raises(ImageDecodeError, match="could not be decoded"):
             detect_helipad(_png_declaring(40000, 40000), settings)
 
     def test_the_post_decode_ceiling_catches_what_the_header_check_missed(self, monkeypatch):
-        """The backstop, which nothing reached.
-
-        Both tests that looked like they covered it were caught by the header
-        check instead, and `match="pixel limit"` could not tell the two
-        messages apart. For a well-formed image the header check always fires
-        first, so this guard is reachable only when the header parser fails -
-        which is exactly the case it exists for, and exactly what happened
-        twice in this phase: a fill byte and then a TEM marker each made the
-        parser return None while the decoder read the file fine.
-        """
+        """The backstop, which nothing reached."""
         import app.detector as detector_module
 
         monkeypatch.setattr(detector_module, "declared_dimensions", lambda _bytes: None)
@@ -861,22 +666,10 @@ class TestDecodeFailures:
 
 
 class TestTunablesGovernTheOutcome:
-    """One case per setting, each isolating the setting it names.
-
-    Where a setting can flip found, the case asserts that rather than a
-    softer change in confidence: a threshold that only moves a number is a
-    threshold nobody has to respect.
-    """
+    """One case per setting, each isolating the setting it names."""
 
     def test_confidence_threshold_flips_found(self):
-        """Driven on a marker that does NOT score a perfect 1.0.
-
-        A full-size marker now saturates the shape ramp exactly, and `found`
-        is `confidence >= threshold`, so no legal threshold - validation caps
-        it at 1.0 - can refuse it. That is a property of the marker, not of the
-        threshold. A smaller marker sits partway up the ramp and lets the
-        threshold be moved either side of it, which is what this pins.
-        """
+        """Driven on a marker that does NOT score a perfect 1.0."""
         payload = synthetic.encode_png(synthetic.render_helipad(radius=18)[0])
         baseline = detect_helipad(payload)
         assert baseline.found
@@ -939,17 +732,7 @@ class TestTunablesGovernTheOutcome:
         assert not detect_helipad(payload, coarse).found
 
     def test_minimum_area_is_the_rule_at_the_small_end(self):
-        """What refuses a small round red thing, now that shape cannot.
-
-        This test used to assert the opposite: that the area bound was a cost
-        control and roundness refused confetti on its own. That was true while
-        roundness was measured against the enclosing circle. It is not true of
-        the size-aware ellipse ceiling that replaced it, and the difference is
-        not a regression to be tuned away - below a few pixels across a dot IS
-        a circle, and no shape measure can say otherwise without reading noise.
-
-        Measured: with the bound lifted, a 7-pixel confetti dot scores 1.0.
-        """
+        """What refuses a small round red thing, now that shape cannot."""
         payload = synthetic.encode_png(synthetic.render_red_confetti())
         assert not detect_helipad(payload).found, "confetti must be refused as shipped"
 
@@ -977,12 +760,6 @@ class TestTunablesGovernTheOutcome:
 
     def test_the_raster_slack_is_what_carries_a_small_marker(self):
         """The 1/r term is not decoration; without it small markers are lost.
-
-        This is the regression that the first version of the size-aware bound
-        was written to fix: a constant ceiling tuned on a full-size marker
-        refuses the same marker once it is far enough away to be small, because
-        the pixel staircase is a fixed number of pixels and therefore a growing
-        fraction of a shrinking radius.
         """
         payload = synthetic.encode_png(synthetic.render_helipad(radius=22)[0])
         assert detect_helipad(payload).found
@@ -993,15 +770,7 @@ class TestTunablesGovernTheOutcome:
         assert not detect_helipad(payload, flat).found
 
     def test_elongation_alone_refuses_a_stretched_marker(self):
-        """The rule that roundness used to provide implicitly.
-
-        While roundness was measured against the enclosing CIRCLE it refused
-        every stretched candidate on its own, and a separate width-to-height
-        band was removed as dead weight. Measuring against the FITTED ellipse
-        removed that side effect along with the angle dependence - a stretched
-        marker fills its own fitted ellipse perfectly - so the bound is now
-        explicit, and this pins it.
-        """
+        """The rule that roundness used to provide implicitly."""
         import cv2
 
         image, _ = synthetic.render_helipad(radius=120)
@@ -1015,14 +784,7 @@ class TestTunablesGovernTheOutcome:
         assert not detection.scores["elongation_ok"]
 
     def test_a_marker_seen_from_an_angle_is_still_found(self):
-        """The reason the shape measure changed at all.
-
-        A circle viewed off-axis projects to an ellipse. Measured against the
-        enclosing circle, roundness fell as cos(view angle) and the detector
-        refused a real marker past about 28 degrees - it was reporting how
-        square-on the camera was, not what it was looking at. Measured against
-        the fitted ellipse it holds out to the elongation bound.
-        """
+        """The reason the shape measure changed at all."""
         import cv2
 
         image, _ = synthetic.render_helipad(radius=120)
@@ -1050,9 +812,6 @@ class TestTunablesGovernTheOutcome:
     def test_white_ring_target_governs_how_much_rim_is_enough(self):
         payload = synthetic.encode_png(synthetic.render_helipad()[0])
         assert detect_helipad(payload).found
-        # A marker whose rim survives over only 40 percent of its circumference
-        # measures a ring ratio of about 0.39, so the shipped target of 0.5
-        # scores it short while a lower target does not.
         partial, _ = synthetic.render_helipad_with_partial_rim(coverage=0.4)
         partial_payload = synthetic.encode_png(partial)
         shipped = detect_helipad(partial_payload)
@@ -1063,21 +822,7 @@ class TestTunablesGovernTheOutcome:
     @pytest.mark.parametrize("radius", [22, 40, 70, 120])
     @pytest.mark.parametrize("multiple", [1.02, 1.05, 1.10])
     def test_a_narrow_ring_search_still_samples_the_annulus(self, radius, multiple):
-        """No constant floor can make this safe, so the step is clamped.
-
-        The unclamped step is max(1.0, core_radius * 0.02), so below
-        core_radius 50 it is the constant 1.0 and the loop needs multiple >=
-        1 + 1/core_radius. A 1.02 floor was tried in validation and was wrong:
-        measured, radius 22 and radius 40 markers were both refused at exactly
-        1.02 with ring_ratio 0.0 while a radius-120 marker passed - the floor
-        had been generalised from that one marker. The shipped step clamps
-        that formula instead, so the annulus is always sampled. It does not
-        mean the sample clears the red core: at very small radii the one
-        clamped sample sits on the core edge and reads about 0.20, so a cliff
-        remains and it moves with size. It is pinned separately below rather
-        than claimed away here, and the multiples start at 1.02 because that
-        is where every radius in this parametrisation works.
-        """
+        """No constant floor can make this safe, so the step is clamped."""
         payload = synthetic.encode_png(synthetic.render_helipad(radius=radius)[0])
         settings = dataclasses.replace(DEFAULTS, ring_search_multiple=multiple)
         detection = detect_helipad(payload, settings)
@@ -1088,23 +833,7 @@ class TestTunablesGovernTheOutcome:
         )
 
     def test_where_a_narrow_ring_search_still_gives_up(self):
-        """The limit the clamp did not remove, bounded rather than sampled.
-
-        The clamp guarantees a sample; it cannot guarantee the sample clears
-        the red core. core_radius is the equivalent-area radius of the red
-        annulus, so the single clamped sample lands on the inner white disc
-        and whether it crosses the H bars is a rasterisation accident. The
-        cliff is therefore non-monotonic in radius and no per-radius sequence
-        describes it honestly - only an upper bound over a range does.
-
-        Swept at every even radius from 10 to 260: the worst cliff is
-        1.04811 at radius 14, and ten radii above 120 still refuse at
-        1.0000001, the worst being 1.00210 at 138. Two earlier readings of
-        this were wrong in the same way, and so was the first version of this
-        test: it asserted a bound of 1.01 over a radius set that happened to
-        exclude 13, 14 and 15, which is choosing the sample to fit the bar.
-        The radii below are the measured extremes, not a convenient subset.
-        """
+        """The limit the clamp did not remove, bounded rather than sampled."""
         worst_multiple, worst_radius = 1.0, None
         for radius in (13, 14, 15, 20, 28, 32, 36, 124, 136, 138, 236):
             payload = synthetic.encode_png(synthetic.render_helipad(radius=radius)[0])
@@ -1134,17 +863,7 @@ class TestTunablesGovernTheOutcome:
         )
 
     def test_the_small_end_is_governed_by_area_not_by_the_ring_search(self):
-        """Where the small-marker limit now lives.
-
-        This used to assert that a radius-12 marker was refused at every ring
-        multiple, and read that as the shape and colour rules holding the
-        line. The size-aware shape ceiling moved that line: a radius-12 marker
-        is a near-perfect small circle and now passes on shape, so what refuses
-        it - or admits it - is the area bound.
-
-        Asserted in both directions, because "refused" alone would also be true
-        if the ring search had quietly broken.
-        """
+        """Where the small-marker limit now lives."""
         payload = synthetic.encode_png(synthetic.render_helipad(radius=12)[0])
         for multiple in (1.25, 1.30):
             settings = dataclasses.replace(DEFAULTS, ring_search_multiple=multiple)
@@ -1160,16 +879,7 @@ class TestTunablesGovernTheOutcome:
 
     @pytest.mark.parametrize("multiple", [1.0000001, 1.001, 1.25, 3.0])
     def test_the_ring_scan_stays_bounded_at_any_valid_multiple(self, multiple):
-        """The clamp must not buy coverage with an unbounded loop.
-
-        Clamping the step to limit - core_radius makes a multiple just above
-        1.0 sample once instead of never. A clamp written to divide rather
-        than to bound would instead make the step shrink without limit and
-        the loop run for as long as the caller likes, which STEP-2 exposes to
-        anyone who can post an image. Measured across radii 22 to 300 and
-        multiples 1.0000001 to 3.0, the worst case is 100 samples and about
-        6 ms: iterations scale with the multiple, not with 1/(multiple - 1).
-        """
+        """The clamp must not buy coverage with an unbounded loop."""
         import app.detector as detector_module
 
         samples = []
@@ -1196,30 +906,14 @@ class TestTunablesGovernTheOutcome:
         )
 
     def test_a_very_wide_ring_search_samples_off_the_frame(self):
-        """Why `if inside == 0` stays.
-
-        ring_search_multiple has no upper bound, and past a certain width
-        every one of the 64 sample points on the scan circle falls outside the
-        frame. Two reviews in a row read this guard as unreachable, on the
-        same reasoning that removed a working guard earlier in this phase.
-        Measured instead: at multiple 10 the fully-off-frame case arises 342
-        times on one image, and at 50 it arises 2342 times. Reachable, so it
-        stays.
-        """
+        """Why `if inside == 0` stays."""
         payload = synthetic.encode_png(synthetic.render_helipad(radius=120)[0])
         wide = dataclasses.replace(DEFAULTS, ring_search_multiple=50.0)
         # The verdict is not the point - surviving the off-frame sampling is.
         assert detect_helipad(payload, wide) is not None
 
     def test_ring_search_reach_bounds_how_far_the_box_may_grow(self):
-        """The measured trade-off, pinned in both directions.
-
-        A rim and a surface the marker is painted on are the same thing
-        geometrically, so one bound decides both. At the shipped 1.25 the box
-        never grows into a white landing square; widening it to 1.8 recovers an
-        unusually thick rim and loses the square. The default protects the
-        realistic case.
-        """
+        """The measured trade-off, pinned in both directions."""
         thick, thick_ground = synthetic.render_helipad(red_fraction=0.62)
         thick_payload = synthetic.encode_png(thick)
         pad, pad_ground = _marker_on_white_pad(340)
@@ -1240,12 +934,7 @@ class TestTunablesGovernTheOutcome:
             detect_helipad(payload, tiny)
 
 class TestEveryMarkerInTheFrameIsReported:
-    """The multi-target contract: one detection per marker, not just the best.
-
-    Scoring is deliberately untested here - it is the same single pass over the
-    same contours these tests have always exercised. What is new, and what
-    these cover, is that the pass stopped discarding every candidate but one.
-    """
+    """One detection per marker, not just the best one."""
 
     @pytest.mark.parametrize(
         "label, markers",
@@ -1281,17 +970,7 @@ class TestEveryMarkerInTheFrameIsReported:
             )
 
     def test_detections_are_ranked_strongest_first(self):
-        """Radii chosen so the three markers actually score differently.
-
-        The first version of this used three large markers, which all score
-        exactly 1.0 - and against equal keys a stable sort gives the same order
-        ascending or descending, so the check passed with the ordering
-        reversed. These radii were measured: 110 scores 1.000000, 28 scores
-        0.979140 and 18 scores 0.829120. Confidence is not monotonic in radius
-        here (the detector's own notes call the small-radius behaviour a
-        sawtooth), which is exactly why they are measured rather than assumed,
-        and why the precondition below is asserted rather than trusted.
-        """
+        """Radii chosen so the three markers actually score differently."""
         image, _grounds = synthetic.render_helipads(
             [((200, 200), 110), ((650, 220), 28), ((300, 680), 18)]
         )
@@ -1304,13 +983,7 @@ class TestEveryMarkerInTheFrameIsReported:
         assert confidences == sorted(confidences, reverse=True), confidences
 
     def test_the_best_answer_is_one_of_the_reported_detections(self):
-        """The two halves of the answer describe the same image.
-
-        best is the strongest candidate whatever its confidence, and found is
-        everything above the threshold. When anything was found at all, the
-        first must be among the second - otherwise the headline answer would
-        name a marker the detection list does not contain.
-        """
+        """The two halves of the answer describe the same image."""
         image, _grounds = synthetic.render_helipads(
             [((220, 220), 100), ((660, 260), 70), ((320, 690), 85)]
         )
@@ -1333,12 +1006,7 @@ class TestEveryMarkerInTheFrameIsReported:
         assert group.best.found is False
 
     def test_negatives_beside_a_real_marker_are_not_reported(self):
-        """A marker sharing the frame with refusable red shapes.
-
-        The multi-target path must not become a way for shapes the single-best
-        path always refused to arrive after all - it reports everything ABOVE
-        the threshold, which is not the same as everything it scored.
-        """
+        """A marker sharing the frame with refusable red shapes."""
         image, grounds = synthetic.render_helipads([((220, 220), 100)])
         bar = synthetic.render_red_bar(size=(900, 900))
         # Paste the bar's red pixels into the lower half, clear of the marker.
@@ -1350,12 +1018,7 @@ class TestEveryMarkerInTheFrameIsReported:
         )
 
     def test_detect_helipad_still_answers_exactly_as_before(self):
-        """The original entry point is unchanged, including on a busy frame.
-
-        detect_helipad is now a wrapper over the group call, so this pins that
-        the wrapper returns the same single answer the old loop did rather than,
-        say, the first detection in the list.
-        """
+        """The original entry point is unchanged, including on a busy frame."""
         image, _grounds = synthetic.render_helipads(
             [((200, 200), 110), ((650, 250), 45), ((300, 680), 70)]
         )

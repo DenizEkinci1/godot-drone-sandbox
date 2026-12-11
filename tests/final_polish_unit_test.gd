@@ -1,20 +1,9 @@
 extends SceneTree
-##
-## FG2 - final-polish unit gate.
-##
-## Covers the authorities added by the final-polish task in isolation, without
-## a rendering device. This file grows with the task; right now it covers the
-## downlink quality ramp, its blackout threshold, the detection client's
-## extended pause gate and what a blackout publishes, plus the real wiring in
-## scenes/main.tscn. What needs a drawn frame - that a degraded feed actually
-## looks degraded, that a resolution change is visible, that the HUD regions do
-## not overlap - is proven by the windowed scenario instead.
+## Signal link, detection pause on blackout, detection history, settings store
+## and settings menu.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/final_polish_unit_test.gd
 
-# The global class_name registry is built by the editor and is not available to
-# a plain `--script` run, so every type is preloaded explicitly (matching the
-# established pattern in fpv_unit_test.gd and helipad_detection_unit_test.gd).
 const LinkScript := preload("res://scripts/fpv_signal_link.gd")
 const ClientScript := preload("res://scripts/helipad_detection_client.gd")
 const PanelScript := preload("res://scripts/fpv_panel.gd")
@@ -126,9 +115,6 @@ func _quality_is_zero_at_and_beyond_the_lost_radius(link: Node) -> void:
 			"quality = %.4f" % quality)
 
 
-## The ramp is the whole feature: if it were not monotonic, flying further out
-## could make the picture cleaner, which is the one thing a range effect must
-## never do.
 func _quality_ramps_monotonically_across_the_band(link: Node) -> void:
 	link.clean_distance = 100.0
 	link.lost_distance = 180.0
@@ -177,9 +163,6 @@ func _an_unresolved_endpoint_reports_a_full_link_not_a_blackout(link: Node) -> v
 		"quality for %.2f = %.4f" % [distance, quality])
 
 
-## Blackout is a threshold, not an exact zero: a picture at 2% quality is not a
-## working downlink, and leaving the detector running against it would be worse
-## than admitting the link is down.
 func _blackout_follows_the_threshold_not_exact_zero(link: Node) -> void:
 	link.blackout_quality_threshold = 0.05
 	link.clean_distance = 100.0
@@ -215,9 +198,6 @@ func _a_forced_dropout_blacks_out_at_any_distance(link: Node) -> void:
 			link.call("get_link_quality"), link.call("is_blacked_out")])
 
 
-## A signal that re-emits an unchanged value every frame would make every
-## consumer do redundant work sixty times a second - including the panel, which
-## pushes seven uniforms each time it is told the quality moved.
 func _quality_and_blackout_signals_fire_only_on_a_real_change(link: Node) -> void:
 	var quality_emissions: Array[float] = []
 	var blackout_emissions: Array[bool] = []
@@ -252,17 +232,10 @@ func _quality_and_blackout_signals_fire_only_on_a_real_change(link: Node) -> voi
 	link.disconnect("blackout_changed", on_blackout)
 
 
-## The client already paused on configuration and on visibility. The link is a
-## third reason, and all three have to AND together through the one gate: two
-## overlapping reasons must not leave the timer running.
 func _polling_pauses_while_the_link_is_down(link: Node) -> void:
 	var client := ClientScript.new()
 	root.add_child(client)
 	await process_frame
-	# Wired by hand rather than through link_source_path, because that export is
-	# read once in _ready and this test needs one client observed across both
-	# link states rather than two differently-constructed clients. The gate
-	# itself - the thing under test - is exercised exactly as production does.
 	client._link_source = link
 	link.connect("blackout_changed", client._on_link_blackout_changed)
 	client._apply_timer_paused_state()
@@ -294,10 +267,6 @@ func _polling_pauses_while_the_link_is_down(link: Node) -> void:
 	await process_frame
 
 
-## Pausing the timer is not enough. The overlay only changes what it draws when
-## one of the client's three signals fires, so a blackout that merely stopped
-## asking would leave the last hit's box and percentage sitting on top of a feed
-## that is showing nothing. Losing the link has to be published as an outcome.
 func _a_blackout_publishes_unreachable_instead_of_going_quiet() -> void:
 	var link := LinkScript.new()
 	link.dropouts_enabled = false
@@ -312,13 +281,6 @@ func _a_blackout_publishes_unreachable_instead_of_going_quiet() -> void:
 	var on_unreachable := func(reason: String) -> void: reasons.append(reason)
 	client.detection_unreachable.connect(on_unreachable)
 
-	# What a consumer SEES when the signal arrives matters as much as that it
-	# arrives: the client must already be settled, or an overlay that reacts by
-	# asking the client anything would read a half-updated object.
-	# Recorded into a Dictionary, not into two bool locals: a GDScript lambda
-	# captures locals by value, so assigning to a captured bool inside the
-	# handler would never be visible out here and this check would silently
-	# assert its own initial values.
 	var seen := {"paused": false, "in_flight": true}
 	var on_state := func(_reason: String) -> void:
 		seen["paused"] = (client._timer as Timer).paused
@@ -349,10 +311,6 @@ func _a_blackout_publishes_unreachable_instead_of_going_quiet() -> void:
 	_check("recovering_publishes_no_further_unreachable", reasons.size() == 1,
 		"total unreachable signals after recovery = %d" % reasons.size())
 
-	# The guard being left set is the difference between "detection resumes" and
-	# "detection is dead for the rest of the session": _on_poll_tick returns
-	# early forever while it is true, so a poll after recovery has to be able to
-	# reach the send path again.
 	client._rig = _StubRig.new()
 	root.add_child(client._rig)
 	await process_frame
@@ -371,9 +329,6 @@ func _a_blackout_publishes_unreachable_instead_of_going_quiet() -> void:
 	await process_frame
 
 
-## A request already on the wire when the link drops describes a picture the
-## player never received. It must not be able to publish a hit, or the history
-## would record a detection made during a blackout.
 func _a_response_that_lands_during_a_blackout_is_dropped() -> void:
 	var link := LinkScript.new()
 	link.dropouts_enabled = false
@@ -426,9 +381,6 @@ func _a_response_that_lands_during_a_blackout_is_dropped() -> void:
 	await process_frame
 
 
-## A path that resolves to the wrong kind of node must not leave the two
-## consumers disagreeing - one drawing a perfect picture while the other has
-## silently killed detection.
 func _a_wrong_typed_link_path_is_refused_by_both_consumers() -> void:
 	var decoy := Node.new()
 	decoy.name = "NotALink"
@@ -461,10 +413,6 @@ func _a_wrong_typed_link_path_is_refused_by_both_consumers() -> void:
 	await process_frame
 
 
-## The blackout gate is what stops detection, and until this existed nothing
-## asserted it: deleting the threshold entirely left the whole suite green.
-## Driven by real distance rather than a forced dropout, because distance is the
-## cause the task is actually about.
 func _distance_alone_drives_the_blackout_gate() -> void:
 	var station := Node3D.new()
 	station.name = "Station"
@@ -518,10 +466,6 @@ func _distance_alone_drives_the_blackout_gate() -> void:
 		"at 300m quality %.4f blacked_out %s" % [
 			link.call("get_link_quality"), link.call("is_blacked_out")])
 
-	# A zero threshold means only a genuinely dead link counts as down. Entering
-	# from a recovered state on purpose: with hysteresis the answer legitimately
-	# depends on where the link is coming from, so a test that walked in from a
-	# blackout would be asserting the recovery rule instead of the entry rule.
 	link.blackout_quality_threshold = 0.0
 	link.blackout_recovery_margin = 0.0
 	drone.global_position = Vector3(10.0, 0.0, 0.0)
@@ -551,17 +495,11 @@ func _distance_alone_drives_the_blackout_gate() -> void:
 	await process_frame
 
 
-## Everything above builds its own graph by hand, which proves the logic but
-## would not notice if scenes/main.tscn stopped pointing at the link at all.
-## This drives the shipped scene instead.
 func _the_shipped_scene_is_actually_wired_to_the_link() -> void:
 	var packed := load("res://scenes/main.tscn") as PackedScene
 	_check("the_main_scene_loads", packed != null, "packed = %s" % str(packed))
 	if packed == null:
 		return
-	# The store is pointed at the test settings file before the scene enters the
-	# tree, as _instantiate_main_scene_with_test_settings() does: otherwise this
-	# check reads the player's own saved settings (Faz 2, Kriter 12).
 	var scene := packed.instantiate()
 	var store := scene.get_node_or_null("HUD/SettingsStore")
 	if store != null:
@@ -596,12 +534,6 @@ func _the_shipped_scene_is_actually_wired_to_the_link() -> void:
 	_check("the_feed_still_carries_the_shader", material != null,
 		"material = %s" % str(material))
 
-	# Headless gives the HUD no room, so FpvPanel hides itself and the client's
-	# visibility gate pauses polling on its own - correct pre-existing behaviour
-	# that would mask whichever way the link gate went. The visibility source is
-	# therefore dropped for the rest of this check so the timer reflects only
-	# the link; visibility gating itself is already covered, both by
-	# helipad_detection_unit_test.gd and by the three-reason AND test above.
 	var timer := client._timer as Timer
 	_check("headless_hides_the_panel_so_the_visibility_gate_is_isolated_here",
 		not panel.visible,
@@ -638,9 +570,6 @@ func _the_shipped_scene_is_actually_wired_to_the_link() -> void:
 			link.call("get_link_quality"),
 			material.get_shader_parameter("signal_quality"), timer.paused])
 
-	# The Feed's stretch mode is the precondition the shader's pass-through
-	# guarantee rests on: KEEP_ASPECT_CENTERED keeps UV inside [0,1], so the
-	# clamp in the shader is the identity. TILE would not.
 	var feed := panel.get_node("Border/Feed") as TextureRect
 	_check("the_feed_still_uses_keep_aspect_centered",
 		feed.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_CENTERED,
@@ -651,22 +580,13 @@ func _the_shipped_scene_is_actually_wired_to_the_link() -> void:
 	await process_frame
 
 
-## Minimal stand-in for FpvCameraRig: the client only ever asks it for the
-## latest frame, and only whether the bytes are empty decides whether a poll
-## reaches the send path.
 class _StubRig extends Node:
-	## Stands in for FpvCameraRig for both things the code under test asks of
-	## it: the latest frame (only emptiness matters to the poll gate) and the
-	## feed resolution the settings store writes.
 	var fpv_resolution: Vector2i = Vector2i(320, 180)
 
 	func get_latest_frame() -> PackedByteArray:
 		return PackedByteArray([0x89, 0x50, 0x4E, 0x47])
 
 
-## The threshold setter claims a change takes effect at once rather than on the
-## next frame. Asserted in the SAME frame as the write, with no await, because
-## _process would refresh the state anyway and hide a setter that does nothing.
 func _the_threshold_setter_takes_effect_without_waiting_a_frame() -> void:
 	var station := Node3D.new()
 	station.name = "SetterStation"
@@ -706,9 +626,6 @@ func _the_threshold_setter_takes_effect_without_waiting_a_frame() -> void:
 	await process_frame
 
 
-## A drone parked exactly on the threshold must settle, not oscillate: every
-## down-edge now cancels an in-flight request, so chatter would cancel every
-## request before it could finish and starve detection while looking busy.
 func _the_blackout_gate_does_not_chatter_on_the_boundary() -> void:
 	var station := Node3D.new()
 	station.name = "ChatterStation"
@@ -727,9 +644,6 @@ func _the_blackout_gate_does_not_chatter_on_the_boundary() -> void:
 	link.station_path = link.get_path_to(station)
 	await process_frame
 
-	# Counted into a Dictionary, not an int: a GDScript lambda captures locals by
-	# value, so an int counter would increment the handler's own copy and this
-	# check would assert 0 <= 1 no matter what the gate did.
 	var edges := {"n": 0}
 	var on_edge := func(_down: bool) -> void: edges["n"] += 1
 	link.connect("blackout_changed", on_edge)
@@ -744,11 +658,6 @@ func _the_blackout_gate_does_not_chatter_on_the_boundary() -> void:
 		damped <= 1,
 		"%d blackout edges over 60 alternating frames (expected at most 1)" % damped)
 
-	# Negative control. Without it, deleting the hysteresis or ignoring the
-	# margin would still satisfy the check above whenever the counter happened
-	# to read low. With a zero margin the two predicates are exact complements,
-	# so the same rocking motion must chatter freely - and that difference is
-	# the only thing that proves the margin is what damped it.
 	drone.global_position = Vector3(10.0, 0.0, 0.0)
 	await process_frame
 	link.blackout_recovery_margin = 0.0
@@ -777,9 +686,6 @@ func _the_blackout_gate_does_not_chatter_on_the_boundary() -> void:
 	await process_frame
 
 
-## Publishing is edge-triggered, so a client that becomes ready while the link
-## is already down has no edge to react to and would leave its overlay showing
-## the clear state over a feed that is already dead.
 func _a_client_that_starts_during_a_blackout_is_told_about_it() -> void:
 	var link := LinkScript.new()
 	link.dropouts_enabled = false
@@ -810,13 +716,6 @@ func _a_client_that_starts_during_a_blackout_is_told_about_it() -> void:
 	await process_frame
 
 
-## Hysteresis must not outlive the cause it was added for.
-##
-## A dropout is a discrete episode, not a drone hovering on a boundary. If its
-## end had to clear the recovery margin too, then anywhere the distance quality
-## sits between the threshold and the recovery point, a sub-second radio glitch
-## would black the link out permanently - and the panel would keep drawing a
-## visible picture while the HUD said "No signal".
 func _a_dropout_inside_the_hysteresis_band_does_not_latch_the_link_down() -> void:
 	var station := Node3D.new()
 	station.name = "BandStation"
@@ -870,10 +769,6 @@ func _a_dropout_inside_the_hysteresis_band_does_not_latch_the_link_down() -> voi
 	await process_frame
 
 
-## The entry and recovery predicates have to partition the range. If both can
-## hold at the same quality - which happens at a zero margin if entry uses <=
-## and recovery uses < against the same number - the gate flips every frame,
-## which is the chatter the margin was introduced to stop.
 func _the_gate_predicates_never_overlap_at_a_zero_margin() -> void:
 	var station := Node3D.new()
 	station.name = "EdgeStation"
@@ -918,9 +813,6 @@ func _the_gate_predicates_never_overlap_at_a_zero_margin() -> void:
 	await process_frame
 
 
-## The recovery point must stay somewhere the drone can actually reach. Both
-## exports clamp to 0.5, so their sum can reach 1.0 - a quality only attainable
-## inside the clean radius, which would strand the link across the whole ramp.
 func _the_recovery_point_stays_reachable_at_the_extremes() -> void:
 	var station := Node3D.new()
 	station.name = "ReachStation"
@@ -940,12 +832,6 @@ func _the_recovery_point_stays_reachable_at_the_extremes() -> void:
 	link.blackout_quality_threshold = 0.5
 	link.blackout_recovery_margin = 0.5
 
-	# Behavioural, not arithmetic. Asserting only that the recovery point is
-	# below 1.0 is a tautology any value under 1.0 satisfies, including
-	# 0.999999999, which would restore the very trap the cap exists to prevent
-	# while reading as "capped". What actually matters is whether a drone flying
-	# home clears the blackout somewhere on the ramp rather than only at its very
-	# end, so this walks the drone in and records where the link came back.
 	drone.global_position = Vector3(300.0, 0.0, 0.0)
 	await process_frame
 	await process_frame
@@ -1011,11 +897,6 @@ func _the_margin_setter_takes_effect_without_waiting_a_frame() -> void:
 		"quality %.4f blacked_out %s" % [
 			link.call("get_link_quality"), link.call("is_blacked_out")])
 
-	# Now hold the link DOWN with a wide margin at the same position, so that
-	# narrowing the margin is the only thing that can release it. Asserted on
-	# is_blacked_out rather than on get_recovery_quality: the latter is a pure
-	# function of the two exports and would report the new value whether or not
-	# the setter refreshed anything, which is exactly the mutation this is for.
 	link.blackout_recovery_margin = 0.5
 	drone.global_position = Vector3(300.0, 0.0, 0.0)
 	await process_frame
@@ -1072,9 +953,6 @@ func _the_initial_publish_does_not_duplicate_a_real_edge() -> void:
 	await process_frame
 
 
-## clean_distance and lost_distance both declare a setter that refreshes, for
-## the same reason the threshold and margin setters do. Nothing asserted it, so
-## deleting either refresh left the suite green.
 func _the_band_setters_take_effect_without_waiting_a_frame() -> void:
 	var station := Node3D.new()
 	station.name = "BandSetterStation"
@@ -1123,10 +1001,6 @@ func _the_band_setters_take_effect_without_waiting_a_frame() -> void:
 	await process_frame
 
 
-## The panel reads the link's current quality when it resolves it, rather than
-## waiting for the next change. Without that, a panel that becomes ready during
-## a blackout would draw one clean frame over a dead feed - the panel-side twin
-## of the client's initial-publish problem.
 func _a_panel_resolving_an_already_down_link_starts_degraded() -> void:
 	var link := LinkScript.new()
 	link.dropouts_enabled = false
@@ -1163,12 +1037,8 @@ func _a_panel_resolving_an_already_down_link_starts_degraded() -> void:
 	await process_frame
 
 
-# ---------------------------------------------------------------------------
-# STEP-2: settings store, settings menu, cursor policy
-# ---------------------------------------------------------------------------
-
 ## Every settings check writes here instead of user://settings.cfg, so running
-## the gate never touches the player's own saved settings.
+## the tests never touches the player's own saved settings.
 func _test_settings_path() -> String:
 	return "user://__final_polish_test_settings.cfg"
 
@@ -1185,15 +1055,6 @@ func _write_raw_settings(contents: String) -> void:
 	file.close()
 
 
-## Builds an unparented store pointed at the test settings file. Targets are
-## given as sibling paths rather than through get_path_to, because that needs
-## both nodes already in the tree and this store is configured before it is
-## added - which is also how the shipped scene does it.
-## Instantiates the shipped scene with its SettingsStore already pointed at the
-## test settings file, then adds it to the tree. The redirect happens before the
-## node enters the tree, because instantiate() does not run _ready: doing it
-## afterwards would leave a window in which the store is live on the player's
-## real settings path.
 func _instantiate_main_scene_with_test_settings() -> Node:
 	var packed := load("res://scenes/main.tscn") as PackedScene
 	var scene := packed.instantiate()
@@ -1263,10 +1124,6 @@ func _settings_survive_a_reload() -> void:
 ## A settings file is data, and data can be wrong. None of these may crash, and
 ## none may install a value the owning node would refuse.
 func _a_hostile_settings_file_falls_back_without_crashing() -> void:
-	# Each case names the EXACT value expected, not merely "something in range".
-	# A value that is merely in range is too weak a claim: float("soon") is 0.0,
-	# which clamps to the minimum and would look perfectly healthy while proving
-	# the store had trusted a string where a number belongs.
 	var cases := [
 		{
 			"name": "not_ini_at_all",
@@ -1299,9 +1156,6 @@ func _a_hostile_settings_file_falls_back_without_crashing() -> void:
 			"interval": 0.3, "resolution": Vector2i(320, 180),
 		},
 		{
-			# ConfigFile parses this as a real float, and clampf(nan) is nan -
-			# so without an explicit guard a NaN would travel all the way into
-			# the detection client's running Timer.
 			"name": "nan_interval",
 			"body": "[detection]\npoll_interval_seconds=nan\n",
 			"interval": 0.3, "resolution": Vector2i(320, 180),
@@ -1368,9 +1222,6 @@ func _the_store_clamps_and_snaps_what_it_is_given() -> void:
 	_clear_test_settings()
 
 
-## "Changes take effect immediately" is the acceptance criterion, so the write
-## has to reach the live nodes, not just the store's own copy - and for the
-## interval it has to reach the running Timer, not only the property.
 func _a_setting_reaches_the_live_nodes_at_once() -> void:
 	_clear_test_settings()
 	var rig := _StubRig.new()
@@ -1456,10 +1307,6 @@ func _loading_does_not_rewrite_the_file() -> void:
 	first.queue_free()
 	await process_frame
 
-	# A sentinel comment the store would never write back. Comparing the file to
-	# itself would prove nothing - a rewrite with the same values produces the
-	# same bytes - so the file is given a feature that survives being read and
-	# would not survive being re-saved.
 	var contents_before := FileAccess.get_file_as_string(_test_settings_path())
 	_write_raw_settings("; sentinel comment\n" + contents_before)
 	var seeded := FileAccess.get_file_as_string(_test_settings_path())
@@ -1484,9 +1331,6 @@ func _loading_does_not_rewrite_the_file() -> void:
 ## The panel's on-screen size is the thing the user chose to keep fixed, so
 ## changing the feed resolution must not move or resize it.
 func _changing_the_resolution_leaves_the_panel_rect_alone() -> void:
-	# Redirected BEFORE the scene enters the tree. instantiate() does not run
-	# _ready, so setting the path here closes the window in which the store
-	# would otherwise be pointed at the player's real settings file.
 	var scene: Node = await _instantiate_main_scene_with_test_settings()
 
 	var panel := scene.get_node_or_null("HUD/FpvPanel")
@@ -1564,9 +1408,6 @@ func _the_menu_toggles_open_and_closed() -> void:
 	_clear_test_settings()
 
 
-## Tab is also Godot's built-in ui_focus_next. If the panel's controls could
-## take focus, one Tab press would both close the panel and walk focus inside
-## it, so every control opts out of focus.
 func _the_menu_controls_cannot_steal_the_toggle_key() -> void:
 	_clear_test_settings()
 	var pair := await _menu_with_store()
@@ -1648,9 +1489,6 @@ func _operating_a_control_writes_through_to_the_live_node() -> void:
 			"rig.fpv_resolution = %s, expected %s" % [
 				str(rig.fpv_resolution), str(StoreScript.RESOLUTION_PRESETS[2])])
 
-	# Reopening must show what the store now holds, not what the panel was
-	# built with, so a value changed while it was closed is not overwritten by
-	# a stale control the next time the player touches it.
 	menu.call("set_open", false)
 	store.call("set_detection_interval", 0.2)
 	menu.call("set_open", true)
@@ -1667,10 +1505,6 @@ func _operating_a_control_writes_through_to_the_live_node() -> void:
 	_clear_test_settings()
 
 
-## The cursor must be free while the panel is up and locked again after, and
-## nothing may lock it out from under a player still using the panel. A headless
-## display server ignores Input.mouse_mode entirely, so the decision is what is
-## asserted here; the windowed scenario checks the cursor itself.
 func _the_cursor_policy_follows_the_menu() -> void:
 	_clear_test_settings()
 	var scene: Node = await _instantiate_main_scene_with_test_settings()
@@ -1696,10 +1530,6 @@ func _the_cursor_policy_follows_the_menu() -> void:
 	_check("opening_the_menu_releases_the_cursor",
 		not bool(scene.call("wants_cursor_captured")),
 		"wants_cursor_captured = %s while the menu is open" % scene.call("wants_cursor_captured"))
-	# The click-to-recapture path must not fight the open panel. Asserted on
-	# what capture_cursor() actually did, not on the menu state it was asked
-	# about: re-reading the menu state would be true whether the guard ran or
-	# not, and would pass with the guard deleted.
 	_check("capture_is_refused_while_the_menu_is_open",
 		not bool(scene.call("capture_cursor")),
 		"capture_cursor() returned %s while the menu was open" % scene.call("capture_cursor"))
@@ -1714,10 +1544,6 @@ func _the_cursor_policy_follows_the_menu() -> void:
 	await process_frame
 	_clear_test_settings()
 
-
-# ---------------------------------------------------------------------------
-# STEP-3: detection history
-# ---------------------------------------------------------------------------
 
 func _history_with_client() -> Array:
 	var client := ClientScript.new()
@@ -1923,9 +1749,6 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 		panel._empty != null and panel._empty.visible,
 		"empty label visible = %s" % (panel._empty.visible if panel._empty != null else "no label"))
 
-	# A sighting still in progress must appear at once. Asserted before any
-	# clear, because a clear also announces a change and would refresh the panel
-	# on its own - masking a hit that never announced itself.
 	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.11)])
 	_check("an_open_sighting_is_rendered_before_it_ends",
 		_rendered_rows(panel).size() == 1,
@@ -1934,9 +1757,6 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 		panel._empty != null and not panel._empty.visible,
 		"empty label visible = %s with 1 entry" % (
 			panel._empty.visible if panel._empty != null else "no label"))
-	# A sighting that improves while it is still open must repaint: the row
-	# reports the best look so far, so a better one has to reach the screen
-	# rather than waiting for the sighting to end.
 	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.64)])
 	_check("an_improving_open_sighting_updates_on_screen",
 		_rendered_rows(panel).size() == 1 and str(_rendered_rows(panel)[0]).contains("64%"),
@@ -1947,9 +1767,6 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 		client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), confidence)])
 		client.detections_updated.emit([])
 	var lines: Array = panel.call("get_visible_lines")
-	# Read off the actual Labels, not only the helper. get_visible_lines() is a
-	# pure read of the history, so asserting it alone would pass even if the
-	# panel never redrew - which is precisely the mutation this must catch.
 	var rendered := _rendered_rows(panel)
 	_check("the_panel_lists_every_sighting", lines.size() == 3,
 		"%d lines for 3 sightings: %s" % [lines.size(), str(lines)])
@@ -1972,9 +1789,6 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 	await process_frame
 
 
-## Rows are allocated once and recycled. Rebuilding them per update would churn
-## Labels several times a second for the length of a ten-minute session, which
-## is exactly what the fourth requirement rules out.
 func _the_panel_recycles_its_rows_instead_of_rebuilding_them() -> void:
 	var client := ClientScript.new()
 	client.name = "ClientForChurn"
@@ -2058,12 +1872,6 @@ func _the_shipped_scene_records_and_shows_history() -> void:
 	_clear_test_settings()
 
 
-## The Tab key is the player's only way into the settings menu, and until this
-## existed nothing drove it. Every other check reaches the panel by calling
-## toggle() or set_open() directly, so deleting SettingsMenu._input outright -
-## leaving the menu permanently unopenable - passed the whole suite. The action
-## appeared in exactly one place: static_check, which proves the InputMap binds
-## Tab but not that anything listens for it.
 func _the_tab_key_actually_opens_and_closes_the_menu() -> void:
 	var scene: Node = await _instantiate_main_scene_with_test_settings()
 	var menu := scene.get_node_or_null("HUD/SettingsMenu")
@@ -2089,10 +1897,6 @@ func _the_tab_key_actually_opens_and_closes_the_menu() -> void:
 		not bool(menu.call("is_open")),
 		"is_open = %s after a second Tab press" % menu.call("is_open"))
 
-	# Tab is also Godot's built-in ui_focus_next. Consuming the event is the
-	# stated reason the toggle lives in _input rather than _unhandled_input, and
-	# it has to be asserted separately: today no HUD control accepts focus, so a
-	# missing consumption would go unnoticed until one did.
 	var handled := await _press_toggle_key()
 	_check("the_toggle_key_is_consumed_so_it_cannot_also_move_focus",
 		handled,
@@ -2121,18 +1925,9 @@ func _press_toggle_key() -> bool:
 	return handled
 
 
-## Builds one entry of the set HelipadDetectionClient publishes.
-##
-## The client's own inner class rather than a stand-in, so these tests exercise
-## the same object the shipped consumers read - a Dictionary would not, since
-## GDScript has no dot access for one and every consumer reads .box/.confidence.
 func _detection(
 	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
 ) -> Object:
-	# track_id defaults to the number, which gives each number one stable
-	# identity for the whole of a case - what these tests mean when they report
-	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
-	# different pad, passes a different track_id explicitly.
 	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
 		box, confidence, number, number if track_id < 0 else track_id
 	)

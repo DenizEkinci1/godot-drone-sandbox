@@ -1,19 +1,10 @@
 extends SceneTree
-##
-## FG1 - static load gate.
-##
-## Loads every script and every scene in the project and verifies that the
-## declared input actions really bind a key, then exits non-zero if anything
-## failed. Run it with:
+## Loads every script and scene, checks that every input action has a key and
+## is read somewhere, and checks the README's command count. Exits non-zero on
+## any failure.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/static_check.gd
-##
-## The declared main scene must exist and load: a project that cannot start is
-## not a passing project, whatever else loads.
 
-## Each action with the physical key it must be bound to. Checking the keycode
-## rather than only the presence of an event is what keeps the README control
-## table honest: a rebind to the wrong key would otherwise pass silently.
 const REQUIRED_ACTIONS: Dictionary = {
 	"move_forward": KEY_W,
 	"move_back": KEY_S,
@@ -47,11 +38,6 @@ const REQUIRED_ACTIONS: Dictionary = {
 }
 
 
-## The README states how many validation commands this project has and how they
-## split between headless and windowed. Those three numbers had gone stale twice
-## before this check existed - the second time by incrementing already-wrong
-## figures rather than recounting - so they are now counted from the README's own
-## fenced commands instead of by hand.
 func _readme_command_count_failures() -> Array[String]:
 	var failures: Array[String] = []
 	var file := FileAccess.open("res://README.md", FileAccess.READ)
@@ -70,9 +56,6 @@ func _readme_command_count_failures() -> Array[String]:
 		if not match.get_string(1).is_empty():
 			headless += 1
 
-	# The counter above compares the README with itself. This compares it with
-	# the project: a documented command naming a script that no longer exists is
-	# a broken instruction whatever the totals say.
 	var named := RegEx.create_from_string("res://tests/([a-z_]+\\.gd)")
 	for match in named.search_all(text):
 		var script_path := "res://tests/%s" % match.get_string(1)
@@ -82,9 +65,6 @@ func _readme_command_count_failures() -> Array[String]:
 			)
 
 	var claim := RegEx.create_from_string(
-		# The suffix vowel follows the number in Turkish - 8'i but 9'u - so the
-		# pattern accepts any of them rather than pinning one and failing the
-		# gate the next time a count crosses into a different vowel.
 		"Toplam (\\d+) doğrulama komutu vardır; (\\d+)'[iıuü] headless, (\\d+)"
 	)
 	var stated := claim.search(text)
@@ -107,16 +87,6 @@ func _readme_command_count_failures() -> Array[String]:
 	return failures
 
 
-## Every node the auto-landing gates are calibrated against, with the transform
-## and collider size it had before the multi-target map work.
-##
-## tests/auto_landing_unit_test.gd measures against this geometry directly - its
-## roof-edge case reads Building7's roof at y=30.00 and its +x edge at x=43.60,
-## its estimator sweep flies five poses at the origin pad, and its occlusion
-## case depends on Building2 standing exactly where it does. New world content
-## is free to be added around all of that, but moving, resizing or renaming any
-## of it would silently invalidate a suite that has been through thirteen formal
-## review passes, without that suite necessarily noticing. So it is pinned here.
 const PREEXISTING_BODIES: Dictionary = {
 	"Buildings/Building1": [Vector3(-22, 7, -18), Vector3(8, 14, 8)],
 	"Buildings/Building2": [Vector3(18, 11, -26), Vector3(10, 22, 10)],
@@ -127,9 +97,6 @@ const PREEXISTING_BODIES: Dictionary = {
 	"Buildings/Building7": [Vector3(40, 15, -8), Vector3(7, 30, 7)],
 }
 
-## The trees, pinned for position only: their colliders are shared sub-resources
-## and one shape change would show up on every tree at once, which the scene
-## load already exercises.
 const PREEXISTING_TREES: Dictionary = {
 	"Trees/Tree1": Vector3(-10, 0, -9),
 	"Trees/Tree2": Vector3(12, 0, -7),
@@ -142,7 +109,7 @@ const PREEXISTING_TREES: Dictionary = {
 }
 
 
-## Checks that nothing the auto-landing gates measure against has moved.
+## Checks that nothing the auto-landing tests measure against has moved.
 func _preexisting_geometry_failures() -> Array[String]:
 	var failures: Array[String] = []
 	var packed := load("res://scenes/main.tscn") as PackedScene
@@ -183,7 +150,7 @@ func _preexisting_geometry_failures() -> Array[String]:
 				% [path, node_tree.position, PREEXISTING_TREES[path]]
 			)
 
-	# The ground pad is the origin every estimator measurement is stated against.
+	# The ground pad is the origin all estimator measurements refer to.
 	var pad := scene.get_node_or_null("Helipad") as Node3D
 	if pad == null:
 		failures.append("the ground Helipad is gone")
@@ -194,14 +161,6 @@ func _preexisting_geometry_failures() -> Array[String]:
 	return failures
 
 
-## Every selection key the project declares must actually be read.
-##
-## The HUD loops 1..MAX_SELECTABLE to decide which select_target_N actions it
-## listens for, and the client caps numbering at its own MAX_NUMBER. Those three
-## numbers have to agree: lowering the HUD's cap silently kills the keys above
-## it - the actions still exist, static_check still finds them bound, and a
-## player pressing 7 on a pad labelled 7 gets nothing. Cutting it from 9 to 4
-## passed every gate in the suite before this check existed.
 func _every_declared_key_is_actually_read_failures() -> Array[String]:
 	var failures: Array[String] = []
 	var declared := 0
@@ -225,9 +184,6 @@ func _every_declared_key_is_actually_read_failures() -> Array[String]:
 	return failures
 
 
-## test_obstacle is declared, so the shipped scene must hold exactly one
-## TestObstacle reading it, and it must put the obstacle on the MAIN helipad -
-## the pad the hint and the README promise - not on a roof pad or on nothing.
 func _test_obstacle_is_read_failures() -> Array[String]:
 	var failures: Array[String] = []
 	var script := load("res://scripts/test_obstacle.gd") as Script
@@ -258,10 +214,6 @@ func _test_obstacle_is_read_failures() -> Array[String]:
 	return failures
 
 
-## lidar_scan is declared, so something in the shipped scene must read it and
-## drive a sensor with it. Without this, deleting HUD/LidarScanInput from
-## main.tscn would leave a declared key that does nothing and this check
-## passing (review finding LIDAR-05).
 func _lidar_scan_is_read_failures() -> Array[String]:
 	var failures: Array[String] = []
 	var input_script := load("res://scripts/lidar_scan_input.gd") as Script
@@ -293,17 +245,6 @@ func _lidar_scan_is_read_failures() -> Array[String]:
 	return failures
 
 
-## A pad's identity must outlive the landing that depends on it.
-##
-## HelipadDetectionClient releases a number AND its identity after
-## get_number_grace_seconds(); AutoLandingController waits
-## detection_timeout_seconds before abandoning an approach whose pad it has
-## stopped seeing. If the identity expires first there is a window in which the
-## approach is still alive but its pad is no longer the pad it selected - which
-## is how a landing came to follow a pad the player never chose, 14.68 m off
-## target, and to keep running at 8.02 s when it should have aborted at 3.03 s.
-## Asserted here rather than commented in either file, because it is a
-## relationship between two nodes and neither owns it alone.
 func _identity_outlives_the_landing_failures() -> Array[String]:
 	var failures: Array[String] = []
 	var packed := load("res://scenes/main.tscn") as PackedScene
@@ -338,10 +279,6 @@ func _initialize() -> void:
 	failures.append_array(_identity_outlives_the_landing_failures())
 	failures.append_array(_every_declared_key_is_actually_read_failures())
 
-	# This gate runs as a script itself. Re-parsing the running script - either
-	# through GDScript.reload() or through a CACHE_MODE_IGNORE load - crashes the
-	# engine with signal 11 on 4.7.2, so this file is verified by the fact that it
-	# is executing and every other script is loaded through the resource cache.
 	var self_path := (get_script() as Script).resource_path
 	var script_paths := _project_files("res://", "gd")
 	for path in script_paths:
@@ -391,11 +328,6 @@ func _initialize() -> void:
 			bound.append(key.physical_keycode)
 			if key.physical_keycode != expected:
 				continue
-			# Godot ignores modifiers on the incoming event but requires any
-			# modifier stored on the binding to be held. A binding saved with
-			# Ctrl set is therefore dead on a plain key press. A modifier key
-			# bound as itself is the exception: pressing Shift always carries
-			# the Shift flag, so its own bit does not make the binding dead.
 			if key.get_modifiers_mask() & ~_own_modifier_bit(key.physical_keycode) == 0:
 				usable = true
 			else:
@@ -437,9 +369,6 @@ func _initialize() -> void:
 	quit(1 if failures.size() > 0 else 0)
 
 
-## The modifier bit a key sets by being pressed at all. Bound as its own action,
-## a modifier key always arrives with this flag, so it must not be read as a
-## requirement to hold something else.
 func _own_modifier_bit(keycode: int) -> int:
 	match keycode:
 		KEY_SHIFT:

@@ -1,27 +1,12 @@
-"""E2E1 - the classical/YOLO backend switch, against three real live processes
-and one that refuses to start.
+"""Live check of the backend switch: starts the real service once per backend
+setting (classical, yolo, yolo with a custom target class) and once with a
+target class the model doesn't know, which must refuse to start.
 
-Run directly, not through pytest - what this proves (that DETECTOR_BACKEND and
-YOLO_TARGET_CLASS_NAME genuinely change a real deployed process's behavior, and
-that switching is purely a configuration-and-restart action) can only be shown
-by actually starting the real service once per backend value and once more
-aimed at a non-default target class, and driving each over real HTTP.
-test_api.py's in-process reload-based tests cover the same dispatch logic at
-unit speed; this is the live proof that the *deployed process*, not just the
-ASGI application object, behaves the same way.
-
-Classical-mode HTTP hardening (the oversized-upload trickle, the malformed-
-multipart shapes, concurrency) is already exhaustively proven live by
-e2e_live_service.py and is not repeated here - this scenario's job is the
-backend switch itself: a real classical-mode regression check, a real
-YOLO-mode detection on a real sample image, a real YOLO process aimed at a
-non-default class proving the declared target follows configuration rather
-than being a constant, and a real fail-fast startup failure for a
-misconfigured YOLO backend.
+Run directly, not through pytest:
 
     bash services/helipad-detector/tools/venv.sh python tests/e2e_backend_switch.py
 
-Writes test-output/E2E1.json.
+Writes a JSON report to test-output/ at the repository root.
 """
 
 from __future__ import annotations
@@ -44,12 +29,6 @@ sys.path.insert(0, str(SERVICE_DIR))
 
 FIXTURES_DIR = SERVICE_DIR / "tests" / "fixtures"
 EVIDENCE_DIR = SERVICE_DIR.parent.parent / "test-output"
-#: Default artifact name. The yolo-detection-mode contract binds
-#: test-output/E2E1.json and reproduces it with this script's flagless
-#: command, so the default has to stay exactly that. Four commands in this
-#: repository write that one path, which is fine while each runs alone and is
-#: not while two share a parallel lane - so --evidence-name lets a caller that
-#: only wants the checks stop overwriting somebody else's proof.
 DEFAULT_EVIDENCE_NAME = "E2E1.json"
 BUS_JPG = pathlib.Path(ultralytics.__file__).parent / "assets" / "bus.jpg"
 READY_TIMEOUT_SECONDS = 20.0
@@ -249,20 +228,7 @@ def _run_yolo_phase(evidence: dict) -> None:
 
 
 def _run_configured_target_phase(evidence: dict) -> None:
-    """The declared target follows configuration, over a real wire.
-
-    This is the only place in the repository where that can be shown. The
-    classical backend has no class vocabulary, so its declaration is a constant
-    and asserting it proves nothing about configurability; the in-process test
-    in test_api.py monkeypatches both the settings and the detector, so it
-    never crosses HTTP. Here a real YOLO subprocess is started aimed at "bus",
-    a real photo of a bus is posted to it, and the answer is read off the wire.
-
-    It also closes the loop the whole target_class_name field exists for. The
-    Godot client filters detections on this declared value, so a service aimed
-    at bus must report found=true with a bus box - the exact case that
-    published nothing at all while the client held its own hardcoded constant.
-    """
+    """The declared target follows configuration, over a real wire."""
 
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
@@ -318,16 +284,7 @@ def _run_fail_fast_phase(
     label: str = "misconfigured_yolo_backend",
     expect_in_output: str = "",
 ) -> None:
-    """One real misconfiguration, started for real, expected not to serve.
-
-    Parameterised over the misconfiguration because there are now two of them
-    and a startup guard that is only exercised with a fake model object in a
-    unit test is not a startup guard that has been shown to work. The target
-    class is checked against the loaded model's vocabulary only when an
-    operator set YOLO_TARGET_CLASS_NAME explicitly - the default is the
-    documented stock-model state, not a misconfiguration - so this phase has to
-    set it explicitly to reach the guard at all.
-    """
+    """One real misconfiguration, started for real, expected not to serve."""
 
     port = _free_port()
     process = _start_server(
@@ -376,25 +333,13 @@ def _run_fail_fast_phase(
 
 
 def _actual_command() -> str:
-    """The invocation that produced this artifact, flags and all.
-
-    The same rule e2e_live_service.py states: recording SCENARIO_COMMAND
-    unconditionally would have a run written under --evidence-name claim to be
-    the flagless run - and the flagless run writes the sealed E2E1.json, so
-    reproducing the recorded command would overwrite a different contract's
-    proof instead of regenerating this artifact.
-    """
+    """The invocation that produced this artifact, flags and all."""
     flags = " ".join(sys.argv[1:])
     return SCENARIO_COMMAND + (f" {flags}" if flags else "")
 
 
 def _requested_output() -> tuple[pathlib.Path, str]:
-    """Where to write, and under which scenario id.
-
-    Mirrors e2e_live_service.py, and for the same reason: this script's own
-    artifact is bound by a sealed contract, so its default must not move, while
-    a gate that runs it purely as a check needs somewhere else to put the file.
-    """
+    """Where to write, and under which scenario id."""
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument(
         "--evidence-name",
@@ -457,9 +402,6 @@ def main() -> int:
 
     for failure in _failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    # Named for the scenario this run IS, not for the default one. A run writing
-    # FG4.json while announcing E2E1_RESULT would have a reader grepping for the
-    # wrong line and, worse, crediting this result to somebody else's proof.
     print(f"{scenario_id}_RESULT={evidence['result']} checks={_checks} failures={len(_failures)}")
     return 0 if not _failures else 1
 

@@ -1,16 +1,8 @@
-"""Unit gate for the YOLOv8 detection backend.
+"""Tests for the YOLOv8 backend, with real inference on the sample image that
+ships with ultralytics (bus.jpg: a bus and some people). Nothing is mocked.
 
-Real inference throughout, on the ultralytics package's own bundled sample
-image (bus.jpg - a bus and several people, ships with the ultralytics wheel
-itself so this needs no fixture of its own and no network access beyond what
-installing the package already required). Nothing here is mocked: a stub
-model or a hand-built Results object could not prove ultralytics.YOLO's
-actual output shape is what this module assumes it is.
-
-target_class_name defaults to "helipad", which the stock pretrained model has
-never seen - every "found" case in this file therefore configures a real COCO
-class (a bus or a person) as the target, so the match-and-summarize logic is
-proven positive at least once, not only in its always-false default shape.
+The default target class "helipad" isn't in the stock model, so the "found"
+cases use a real COCO class (bus or person) as the target.
 """
 
 from __future__ import annotations
@@ -93,7 +85,7 @@ def test_real_inference_on_a_real_photo_finds_real_objects(bus_bytes):
 
 
 def test_the_stock_model_never_reports_the_default_helipad_target(bus_bytes):
-    settings = YoloDetectorSettings()  # target_class_name defaults to "helipad"
+    settings = YoloDetectorSettings()  # target class defaults to "helipad"
     result = detect_objects(bus_bytes, settings)
     assert result.found is False
     assert result.box is None

@@ -1,34 +1,7 @@
 extends SceneTree
-##
-## Landing-zone safety, in a real window (Faz 2).
-##
-## Flies whole automatic landings at all four pads of the shipped scene, with a
-## rendering device, the real autopilot, the real LiDAR and the real
-## landing-zone monitor, and checks what the player would see:
-##
-##   - an empty pad is landed on as before, with no alarm (Kriter 3);
-##   - the camera and the LiDAR look straight down for the whole descent, the
-##     zone stays in view, and the player's angle comes back (Kriter 4);
-##   - a car parked 3.5 m from the centre stops the landing before its descent,
-##     and the HUD says why on screen (Kriter 10) - on the main pad the car is
-##     the player's own, put down with the O key (Kriter 6);
-##   - a car that arrives once the descent has begun stops it before touchdown
-##     (Kriter 2): a second into the descent, and again with the drone 2 m
-##     above the deck - the lowest arrival seen at all four pads. Below about
-##     1 m a car 3.5 m from the centre is outside the downward camera's view
-##     and is not seen at the three roof pads (record 127);
-##   - a car on the centre is never landed on: the pad is not offered, or the
-##     landing stops (Kriter 10);
-##   - chosen from a steep angle, the target falls on that car's roof, and the
-##     landing still stops (Kriter 11);
-##   - the LiDAR's worst main-thread frame during all of it stays in budget
-##     (Kriter 9).
-##
-## The detector is the one substitution, as in auto_landing_scenario.gd: the
-## detection service finds a pad only from nearly overhead, so the boxes are
-## computed by projecting the real pad through the real FPV camera, and the
-## client's polling is switched off so it cannot report the absent service as
-## a lost detection. Everything downstream of the box is the shipped code.
+## Guarded landings at all four pads: clear pads land, an obstacle on the pad
+## stops the landing with the right message. Needs a window. Writes a JSON
+## report to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/landing_zone_scenario.gd
 
@@ -40,14 +13,14 @@ const PADS: Array[String] = ["Helipad", "HelipadRoofLow", "HelipadRoofMid", "Hel
 const CAR_SIZE := Vector3(1.8, 1.5, 4.2)
 ## Where a parked car stands: the trial obstacle's own offset.
 const OFFSET := Vector3(3.5, 0.0, 0.0)
-## The angle every landing here starts from: the landing gates' approach angle.
+## The angle every landing here starts from: the approach angle.
 const APPROACH_PITCH := -32.0
-## Karar A: the descent looks straight down, less the rig's last degree.
+## The descent looks straight down, less the rig's last degree.
 const DESCENT_PITCH := -89.0
 ## The zone, from the pad's centre (7 m pad plus 1 m for the hull).
 const ZONE_RADIUS := 8.0
-## Kriter 4: the share of the zone seen at the descent's start and halfway
-## down. Measured 98-100% at both (record 96).
+## Share of the zone seen at the descent's start and halfway down. Measured
+## 98-100% at both.
 const MIN_DESCENT_COVERAGE := 0.98
 ## The height above the deck counted as "halfway down": the descent starts 25 m
 ## up.
@@ -55,16 +28,10 @@ const MID_DESCENT_HEIGHT := 10.0
 ## Near the end of the descent the view narrows; the share seen here is
 ## reported, not judged - the README quotes it.
 const LOW_DESCENT_HEIGHT := 3.0
-## The latest a car arrives in the scenario: when the drone is this high above
-## the deck. Caught at all four pads from 8 m down to 2 m; at 1 m and 0.6 m only
-## at the main pad (record 127).
 const LATE_ARRIVAL_HEIGHT := 2.0
 ## How close to a zone point something may stand and not count as hiding it:
 ## the deck the point lies on.
 const HIDDEN_TOLERANCE := 0.3
-## Kriter 9: the LiDAR's worst main-thread frame, the same budget as holding
-## the scan key (Faz 1 Kriter 12). A landing's scan is spread over twelve frames
-## to meet it (lidar_sensor.gd, records 118-122).
 const MAX_LIDAR_FRAME_MILLISECONDS := 6.0
 const ABORT_LINE := "Landing stopped — Obstacle on the pad"
 
@@ -167,7 +134,7 @@ func _the_pad(pad_name: String) -> void:
 		"target %.2f m above the deck; %s" % [float(steep["target_above_deck"]), _text(steep)])
 
 
-## Kriter 9 over every landing flown.
+## The frame budget, over every landing flown.
 func _the_frame_budget_held() -> void:
 	var worst := 0.0
 	var worst_frame := -1
@@ -190,12 +157,6 @@ func _stopped_by_the_zone(flight: Dictionary) -> bool:
 		and int(flight["reason"]) == AutopilotScript.Abort.ZONE_OBSTRUCTED
 
 
-## One landing at pad_name, flown to its end. car is "none"; "before" (a car
-## OFFSET from the centre before the landing starts); "o_key" (the same, put
-## down with the O key); "during_descent" (put there a second into the
-## descent); "near_the_deck" (put there once the drone is LATE_ARRIVAL_HEIGHT
-## above the deck); "centre" (on the centre); "centre_steep" (on the centre, the pad
-## chosen from 6 m back at -70 degrees, where the target falls on its roof).
 func _fly(pad_name: String, car: String) -> Dictionary:
 	var pad := _main.get_node(pad_name) as Node3D
 	var deck := pad.global_position + Vector3(0.0, 0.2, 0.0)
@@ -299,12 +260,6 @@ func _text(flight: Dictionary) -> String:
 	]
 
 
-## The share of the zone, from the pad's centre, that the camera sees right now:
-## a point is seen when it is inside the camera's view and nothing stands
-## between the lens and it. The point need not lie on a surface: at the highest
-## roof pad the roof's edge falls on the zone's 8 m rim, and a ray to a rim
-## point there grazes the edge and lands in the street - unhidden, in view, and
-## so seen (plan v5, record 117).
 func _coverage(deck: Vector3, _pad: Node3D) -> float:
 	var view: Transform3D = _sensor.call("get_view_transform")
 	var tangents: Vector2 = _sensor.call("get_frustum_tangents")
@@ -332,9 +287,6 @@ func _coverage(deck: Vector3, _pad: Node3D) -> float:
 	return float(seen) / float(maxi(1, total))
 
 
-## The LiDAR's main-thread cost in the frame just run: its slice, and the
-## overlay collecting a finished detection. Each reports the physics frame it
-## was paid in, so a cost is counted once however often it is read.
 func _collect_costs() -> void:
 	var slice: Dictionary = _sensor.call("get_last_slice_cost")
 	if int(slice["microseconds"]) > 0:
@@ -361,9 +313,6 @@ func _pose(at: Vector3, look: Vector3, pitch: float) -> void:
 	await process_frame
 
 
-## Reports pad as detection 1, with the box its rim makes in the camera now.
-## Nothing is reported while the rim is out of frame, as the detector would
-## report nothing.
 func _report_pad(pad: Node3D) -> void:
 	var camera := _rig.get_node("FpvViewport/FpvCamera") as Camera3D
 	var viewport := _rig.get_node("FpvViewport") as SubViewport

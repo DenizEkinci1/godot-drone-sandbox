@@ -1,25 +1,7 @@
 extends SceneTree
-##
-## E2E1 - automatic landing scenario, in a real window.
-##
-## Runs the assembled game with a rendering device and flies whole automatic
-## landings through it: the offer appears, approval starts an approach, the
-## approach closes and hands over to a descent, the descent touches down, and
-## the player gets the drone back. Then the two ways out - the cancel key and a
-## lost detection - are driven to their end as well.
-##
-## What this adds over the headless unit gate is the drawn frame. The HUD is
-## checked as pixels on the screen the player actually has: the prompt is a
-## visible Label inside the window with real text in it, not merely a string a
-## method returned. A prompt that never draws is a landing the player is never
-## offered, and no headless assertion can tell the difference.
-##
-## The detection client's polling is switched off deliberately. It would poll a
-## detector service that is not running here and publish "unreachable", which
-## the autopilot correctly treats as a lost detection - that would fight the
-## detections this scenario injects. The substitution is only of the detector:
-## the boxes fed in are computed by projecting the real pad through the real FPV
-## camera, and everything downstream is the shipped code.
+## Flies whole automatic landings in the shipped scene: the prompt, approach,
+## descent and touchdown, then cancel and abort. Needs a window. Writes a JSON
+## report to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd
 
@@ -29,14 +11,6 @@ const DEFAULT_SCENARIO_ID := "E2E1"
 const DEFAULT_RESULT_LABEL := "AUTO_LANDING_SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/auto_landing_scenario.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Every gate this contract borrows from another one carries this pair, under one
-## rule: a gate run under a borrowing contract writes under that contract's
-## namespace. The default is left exactly as it was so the owning contract's own
-## flagless reproduction command is untouched. Review pass 12 found this gate
-## among four that still wrote their owners' sealed artifacts while only two had
-## been given the flag - a site-level fix mistaken for a class-level one.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -45,8 +19,7 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record. A run told to write somewhere else is
-## not the owning contract's scenario and must not claim to be it.
+## Scenario id for the report. A run with a custom report name uses its own.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -57,9 +30,6 @@ func _requested_scenario_id() -> String:
 	return DEFAULT_SCENARIO_ID
 
 
-## The invocation that produced this artifact, flags and all. Recording the bare
-## command would have a redirected run claim to be the flagless one, whose
-## artifact is somebody else's proof.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -71,8 +41,7 @@ func _evidence_path() -> String:
 	return "res://test-output/%s" % _requested_evidence_name()
 
 
-## The result line's prefix: unchanged for the flagless run, so the owning
-## contract's logs read as they always did.
+## Prefix of the result line. A run with a custom report name uses its id.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return DEFAULT_RESULT_LABEL
@@ -112,9 +81,6 @@ func _run() -> void:
 		+ "failing closed if either step fails. Nothing else is written or transmitted."
 	)
 	_evidence["engine_version"] = Engine.get_version_info()["string"]
-	# Binds the artifact to the tree it was produced from. Without it the file
-	# records what was measured but not which code produced it, and a stale
-	# artifact from an earlier commit is indistinguishable from a fresh one.
 	_evidence["source_commit"] = _head_commit()
 	_evidence["display_server"] = DisplayServer.get_name()
 
@@ -125,9 +91,6 @@ func _run() -> void:
 	root.size = configured
 	_evidence["screen_size"] = [configured.x, configured.y]
 
-	# A rendering device is the whole point of this scenario. Without one the
-	# HUD assertions below would be checking an undrawn tree, so it fails closed
-	# rather than reporting a pass it did not earn.
 	_check("the_scenario_really_has_a_rendering_device",
 		DisplayServer.get_name() != "headless",
 		"display server is %s" % DisplayServer.get_name())
@@ -170,10 +133,6 @@ func _finish() -> void:
 	_evidence["checks"] = _checks
 	_evidence["failures"] = _failures
 	_evidence["exit_code"] = 0 if _failures.is_empty() else 1
-	# The contract's closeout binding reads this field back from the artifact
-	# itself, not only from the printed summary line - so the artifact has to
-	# say PASS/FAIL on its own rather than leaving a reader to infer it from
-	# failures being empty.
 	_evidence["result"] = "PASS" if _failures.is_empty() else "FAIL"
 	if not _write_evidence():
 		_failures.append("evidence artifact could not be written and read back")
@@ -245,8 +204,8 @@ func _the_feed_really_renders(rig: Node3D) -> void:
 	_evidence["feed_brightest_channel"] = brightest
 
 
-## The acceptance criterion with the worst failure mode: a detection on screen,
-## every movement key held down, and still nothing moves without approval.
+## The most important rule: a detection on screen, every movement key held
+## down, and still nothing moves without approval.
 func _nothing_moves_before_approval(
 	autopilot: Node, hud: Node, drone: CharacterBody3D, rig: Node3D, helipad: Node3D
 ) -> void:
@@ -482,10 +441,6 @@ func _a_lost_detection_is_announced(
 ## cannot be reached - reported rather than guessed.
 func _head_commit() -> String:
 	var output: Array = []
-	# read_stderr stays false: a git advisory on an otherwise successful run
-	# would be captured alongside the SHA and written into the artifact as
-	# though it were one. The shape is checked too, so anything that is not a
-	# commit hash reports itself as unknown rather than as a binding.
 	var status := OS.execute("git", [
 		"-C", ProjectSettings.globalize_path("res://"), "rev-parse", "HEAD",
 	], output, false)
@@ -525,17 +480,9 @@ func _write_evidence() -> bool:
 	return true
 
 
-## Builds one entry of the set HelipadDetectionClient publishes.
-##
-## The client's own inner class rather than a stand-in, so this scenario drives
-## the autopilot through the same object the shipped client hands it.
 func _detection(
 	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
 ) -> Object:
-	# track_id defaults to the number, which gives each number one stable
-	# identity for the whole of a case - what these tests mean when they report
-	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
-	# different pad, passes a different track_id explicitly.
 	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
 		box, confidence, number, number if track_id < 0 else track_id
 	)

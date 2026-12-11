@@ -1,28 +1,14 @@
 extends SceneTree
-##
-## FG2 - auto-landing unit gate.
-##
-## Covers the two authorities this task adds, without a rendering device: the
-## target estimator's geometry and every one of its refusal paths, and the
-## autopilot's state machine, abort rules, manual-input lockout and descent
-## profile. What needs a real window - that the drone actually arrives, that a
-## key mid-flight actually takes control back - is proven by the windowed
-## scenario instead.
+## Target estimator geometry and refusals, and the autopilot's states, aborts,
+## input lockout and descent profile.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/auto_landing_unit_test.gd
 
-# The global class_name registry is built by the editor and is not available to
-# a plain `--script` run, so every type is preloaded explicitly (matching the
-# established pattern across this repository's other gates).
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EstimatorScript := preload("res://scripts/landing_target_estimator.gd")
 const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 const HudScript := preload("res://scripts/auto_landing_hud.gd")
 
-## Reads the autopilot's ground probe from inside the physics step. That timing
-## is the whole point: a transform written from a coroutine leaves the collider
-## stale until the physics server catches up, and a probe issued in that window
-## is what can strike the drone's own body.
 class ProbeSampler:
 	extends Node
 
@@ -34,9 +20,6 @@ class ProbeSampler:
 			answers.append(bool(autopilot._has_ground_beneath()))
 
 
-## An estimator whose answer the test dictates, for cases the real geometry
-## cannot be made to produce on demand - a target on a roof, or one walked
-## across the ground in steps of a chosen size.
 class StubEstimator:
 	extends Node
 
@@ -67,11 +50,6 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	# Named rather than simply called in sequence, so that a script error inside
-	# one of them cannot quietly skip the rest: an aborted function never
-	# records itself, and the tally below turns that into a failure. The first
-	# version of this gate reported PASS with a whole autopilot that did not
-	# compile, because sixteen unrelated checks had already run.
 	var suite := [
 		"_the_number_pressed_is_the_pad_flown_to",
 		"_the_pads_not_chosen_are_tracked_and_never_flown_to",
@@ -167,12 +145,6 @@ func _scene_with_estimator() -> Array:
 	return [scene, estimator, drone, rig, helipad]
 
 
-## Places the drone at a pose looking at the origin and returns the box the
-## detector would have reported for the pad, in the feed's pixel space.
-##
-## The box is derived by projecting the pad's own known world extent through
-## the same camera, rather than by inventing pixel numbers: that keeps the test
-## about the estimator's geometry instead of about a hand-made fixture.
 func _pose_and_box(drone: CharacterBody3D, rig: Node3D, helipad: Node3D, position: Vector3, pitch: float) -> Rect2i:
 	var flat := Vector3(-position.x, 0.0, -position.z)
 	if flat.length_squared() < 0.0001:
@@ -199,9 +171,6 @@ func _pose_and_box(drone: CharacterBody3D, rig: Node3D, helipad: Node3D, positio
 	)
 
 
-## The measurement the method was chosen on, kept as a gate so the geometry
-## cannot drift. A wrong estimate here flies the drone at something that is not
-## the pad, which is the failure this whole feature must not have.
 func _the_estimator_finds_the_pad_from_every_pose_it_is_visible_from() -> void:
 	var built := await _scene_with_estimator()
 	var scene: Node = built[0]
@@ -250,11 +219,6 @@ func _the_estimator_finds_the_pad_from_every_pose_it_is_visible_from() -> void:
 	_done("_the_estimator_finds_the_pad_from_every_pose_it_is_visible_from")
 
 
-## A building between the camera and the pad is not a hypothetical: this pose
-## was picked for the accuracy sweep above and had to be moved, because the ray
-## from it strikes Building2's wall at (23.0, 19.9, -23.0) with a vertical
-## normal. Flying an approach at that point would fly the drone into the
-## building, so the case is kept as its own check rather than tuned away.
 func _a_building_between_camera_and_pad_is_refused() -> void:
 	var built := await _scene_with_estimator()
 	var scene: Node = built[0]
@@ -281,12 +245,6 @@ func _a_building_between_camera_and_pad_is_refused() -> void:
 	_done("_a_building_between_camera_and_pad_is_refused")
 
 
-## The estimator casts its ray without excluding the drone, which is only safe
-## because of a mounting fact: the FPV camera sits inside the drone's own hull,
-## and Godot does not report a shape a ray starts inside. Both halves are pinned
-## here - the premise, so that remounting the camera onto a boom fails loudly
-## rather than silently, and the invariant it protects, so that the estimator can
-## never answer "the pad is at the drone" and send the autopilot at itself.
 func _the_ray_never_lands_on_the_drone_that_cast_it() -> void:
 	var built := await _scene_with_estimator()
 	var scene: Node = built[0]
@@ -357,9 +315,6 @@ func _the_estimator_refuses_rather_than_guessing() -> void:
 	var rig: Node3D = built[3]
 	var helipad: Node3D = built[4]
 
-	# A box centre outside the feed cannot have come from this feed. Clamping
-	# it to the edge would produce a confident estimate of a point the detector
-	# never saw.
 	await _pose_and_box(drone, rig, helipad, Vector3(0.0, 25.0, 30.0), -40.0)
 	for outside in [Rect2i(-400, 40, 20, 20), Rect2i(4000, 40, 20, 20), Rect2i(40, -900, 20, 20)]:
 		var refused = estimator.call("estimate", outside)
@@ -367,9 +322,6 @@ func _the_estimator_refuses_rather_than_guessing() -> void:
 			not refused.usable and refused.refusal == EstimatorScript.Refusal.BOX_OUTSIDE_FEED,
 			"refusal = %s" % EstimatorScript.refusal_text(refused.refusal))
 
-	# A box with no area is not a detection. Its corner lands on a real pixel, so
-	# without an explicit refusal it comes back as a confident estimate of
-	# whatever happens to be under it.
 	for empty in [Rect2i(160, 90, 0, 0), Rect2i(160, 90, 12, 0), Rect2i(160, 90, 0, 12),
 			Rect2i(160, 90, -8, -8)]:
 		var nothing = estimator.call("estimate", empty)
@@ -423,10 +375,6 @@ func _the_estimator_refuses_rather_than_guessing() -> void:
 	await process_frame
 
 
-# ---------------------------------------------------------------------------
-# The autopilot
-# ---------------------------------------------------------------------------
-
 
 	_done("_the_estimator_refuses_rather_than_guessing")
 
@@ -450,15 +398,6 @@ func _scene_with_autopilot() -> Array:
 	return [scene, autopilot, drone, rig, helipad, estimator]
 
 
-## The box the detector would publish for the pad from where the camera is now,
-## or an empty Rect2i when no box could exist because the pad is behind the
-## camera or entirely out of shot.
-##
-## The result is clipped to the feed, because a real detector reads pixels out
-## of the rendered image and cannot report a box extending past its edge. That
-## matters near the end of an approach: the pad grows until it overflows the
-## frame, and an unclipped box has its centre below the bottom edge while the
-## pad itself is still plainly in view.
 func _live_box(rig: Node3D, helipad: Node3D) -> Rect2i:
 	var camera := rig.get_node("FpvViewport/FpvCamera") as Camera3D
 	var viewport := rig.get_node("FpvViewport") as SubViewport
@@ -480,9 +419,6 @@ func _live_box(rig: Node3D, helipad: Node3D) -> Rect2i:
 	return Rect2i(Vector2i(visible.position.round()), Vector2i(visible.size.round()))
 
 
-## Runs the simulation for up to `seconds`, feeding the autopilot a detection
-## every `interval` seconds exactly as the detection bridge would - including
-## reporting a loss when the pad is not in shot. Returns a log of the flight.
 func _fly(
 	autopilot: Node,
 	drone: CharacterBody3D,
@@ -535,8 +471,8 @@ func _fly(
 	}
 
 
-## The first acceptance criterion, and the one with the worst failure mode if it
-## is wrong: a detection on screen must move nothing at all by itself.
+## The most important rule: a detection on screen must not move anything by
+## itself.
 func _nothing_moves_before_approval() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -625,9 +561,6 @@ func _a_whole_landing_from_approval_to_touchdown() -> void:
 		drone.global_position.x - helipad.global_position.x,
 		drone.global_position.z - helipad.global_position.z
 	).length()
-	# Half a pad radius, not the whole pad. The rim is where a landing that went
-	# subtly wrong still lands, so a check at 7 m passes for bugs that visibly
-	# degrade the approach - the clipped-box defect touched down at 6.8 m.
 	_check("it_touches_down_on_the_pad",
 		landed_off < 3.5,
 		"%.2f m from the pad centre, against half a 7.0 m pad radius" % landed_off)
@@ -644,9 +577,6 @@ func _a_whole_landing_from_approval_to_touchdown() -> void:
 	_done("_a_whole_landing_from_approval_to_touchdown")
 
 
-## Manual control must be genuinely inert, not merely outvoted. The keys are
-## pushed through the real Input singleton, which is the same path the player's
-## keyboard takes.
 func _manual_input_does_nothing_during_a_landing() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -731,9 +661,6 @@ func _the_player_can_cancel_from_either_phase() -> void:
 			waited += step
 
 		var reached: bool = autopilot.get_state() == phase
-		# Let the autopilot actually build up speed before cancelling. Without
-		# this the APPROACHING instance cancels on the frame the phase is
-		# reached, at 0.00 m/s, and its velocity check below cannot fail.
 		for _settle in range(20):
 			await physics_frame
 		var speed_before_cancel := drone.velocity.length()
@@ -747,16 +674,11 @@ func _the_player_can_cancel_from_either_phase() -> void:
 		_check("cancel_during_%s_returns_manual_control" % AutopilotScript.state_text(phase),
 			not drone.is_under_automatic_control(),
 			"automatic = %s" % drone.is_under_automatic_control())
-		# The precondition is asserted, not assumed. The first version of this
-		# check ran one of its two phases at 0.00 m/s, where zeroing the velocity
-		# changes nothing and the line could not fail however the guard was
-		# broken - the same vacuous-check class this suite has had to correct
-		# three times already.
 		_check("cancel_during_%s_had_a_moving_drone_to_stop" % AutopilotScript.state_text(phase),
 			speed_before_cancel > 0.25,
 			"autopilot was carrying %.3f m/s at the moment of cancel" % speed_before_cancel)
-		# The player must not be handed a drone still moving under a command they
-		# never gave.
+		# The player must not get back a drone still moving under a command
+		# they never gave.
 		_check("cancel_during_%s_hands_back_a_stationary_drone" % AutopilotScript.state_text(phase),
 			drone.velocity.length() < 0.001,
 			"speed under autopilot was %.3f m/s, speed handed back %.4f m/s" % [
@@ -836,9 +758,6 @@ func _a_landing_that_goes_wrong_is_abandoned_safely() -> void:
 	autopilot2.select(1)
 	for _frame in range(10):
 		await physics_frame
-	# A patch of ground far from the pad, chosen by projecting a known world
-	# point rather than by guessing at a pixel, so the case cannot silently stop
-	# being a jump if the camera or the scene moves.
 	var camera2 := rig2.get_node("FpvViewport/FpvCamera") as Camera3D
 	var estimator2: Node = built2[5]
 	# Open ground 25 m beyond the pad, measured clear of every building.
@@ -901,32 +820,17 @@ func _the_descent_slows_as_the_ground_nears() -> void:
 	probe_estimator.free()
 	var reach_needed: float = autopilot.touchdown_height \
 		+ autopilot.touchdown_radius * tan(deg_to_rad(tilt_limit))
-	# The probe has to reach whatever the touchdown band plus the allowed
-	# horizontal offset can put between the drone and a tilted surface, or a
-	# legitimate landing on a slope would find no ground and never complete. The
-	# tilt limit is read from the estimator rather than written here: at 55
-	# degrees the geometry needs 1.88 m against a 1.50 m probe, and a hardcoded
-	# 35 would keep this check green while the relation had stopped holding.
 	_check("the_ground_probe_reaches_past_the_touchdown_geometry",
 		autopilot.ground_probe_distance > reach_needed,
 		"probe reaches %.2f m against %.2f m needed (band %.2f + %.2f m out on a %.0f degree surface)" % [
 			autopilot.ground_probe_distance, reach_needed,
 			autopilot.touchdown_height, autopilot.touchdown_radius, tilt_limit])
 
-	# The touchdown radius has to sit inside the radius the descent begins at, or
-	# the descent would start already "arrived" and the creep-in phase that
-	# protects a ledge approach could never run.
 	_check("the_touchdown_radius_sits_inside_the_descent_radius",
 		autopilot.touchdown_radius < autopilot.descent_start_radius,
 		"touchdown within %.2f m, descent begins at %.2f m" % [
 			autopilot.touchdown_radius, autopilot.descent_start_radius])
 
-	# The watchdog demands min_progress_metres every progress_window_seconds all
-	# the way down to the touchdown threshold, where the demanded descent has
-	# decayed to min_descent_speed. The three are tuned independently and their
-	# ranges overlap badly - min_descent_speed can legally be set to 0.05, three
-	# times too slow - so the last metre of every landing would abort as "no
-	# progress".
 	var demanded: float = autopilot.min_progress_metres / autopilot.progress_window_seconds
 	_check("the_slowest_descent_still_outruns_its_own_watchdog",
 		autopilot.min_descent_speed > demanded,
@@ -934,10 +838,6 @@ func _the_descent_slows_as_the_ground_nears() -> void:
 			autopilot.min_descent_speed, demanded,
 			autopilot.min_progress_metres, autopilot.progress_window_seconds])
 
-	# The per-step target bound has to sit inside the cumulative one. Inverted -
-	# which the export ranges permit - every refinement the per-step rule would
-	# allow is already refused by the cumulative rule, and the per-step rule is
-	# dead. Asserted for the same reason as the descent coupling above.
 	_check("the_per_step_target_bound_sits_inside_the_cumulative_one",
 		autopilot.max_target_drift_metres >= autopilot.max_target_jump_metres,
 		"a single step may move the target %.1f m, total drift is capped at %.1f m" % [
@@ -953,9 +853,6 @@ func _the_descent_slows_as_the_ground_nears() -> void:
 	_done("_the_descent_slows_as_the_ground_nears")
 
 
-## A landing offered from one pose and flown well is not evidence that the
-## feature works. This flies the whole thing from a spread of realistic starts
-## and requires every one of them to touch down on the pad.
 func _landings_succeed_from_a_spread_of_starts() -> void:
 	var starts := [
 		[Vector3(0.0, 25.0, 40.0), -32.0],
@@ -1005,10 +902,6 @@ func _landings_succeed_from_a_spread_of_starts() -> void:
 	_done("_landings_succeed_from_a_spread_of_starts")
 
 
-# ---------------------------------------------------------------------------
-# What the player sees and presses
-# ---------------------------------------------------------------------------
-
 
 ## The shipped scene's own nodes, not test-built copies. A landing that only
 ## works when the test assembles it is not a feature the player has.
@@ -1028,9 +921,6 @@ func _shipped_scene() -> Array:
 	]
 
 
-## Pushes a real key press through the viewport, the same path the player's
-## keyboard takes. Calling select() directly would pass even if the key were
-## never bound or the handler deleted outright.
 func _press(keycode: Key) -> void:
 	var down := InputEventKey.new()
 	down.physical_keycode = keycode
@@ -1081,12 +971,6 @@ func _the_shipped_scene_wires_the_whole_feature() -> void:
 			bool(estimator.call("is_ready")),
 			"is_ready = %s" % estimator.call("is_ready"))
 
-	# The touchdown test is a height test and nothing else, because this body
-	# flies in MOTION_MODE_FLOATING where Godot calls every contact a wall and
-	# is_on_floor() never becomes true - measured with the drone at rest on the
-	# ground. If the motion mode ever changes, a real floor contact becomes
-	# available and the autopilot should use it, so the premise is pinned here
-	# rather than left as a comment.
 	var body := built[4] as CharacterBody3D
 	_check("the_drone_still_flies_in_floating_motion_mode",
 		body.motion_mode == CharacterBody3D.MOTION_MODE_FLOATING,
@@ -1191,9 +1075,6 @@ func _the_two_keys_work_through_the_real_input_path() -> void:
 	_done("_the_two_keys_work_through_the_real_input_path")
 
 
-## Every state the player can be shown must say something, and an abort must say
-## why - a landing that stops with a blank HUD is the failure the fourth
-## acceptance criterion is about.
 func _every_outcome_is_reported_on_the_hud() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -1203,10 +1084,6 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 	var rig: Node3D = built[5]
 	var helipad: Node3D = built[6]
 
-	# Driven through the HUD itself rather than by asking the two static text
-	# helpers whether they return a string. An earlier version of this check did
-	# the latter and would have passed with current_line() returning "" for
-	# every terminal state - a landing that ends with a blank screen.
 	drone.global_transform = Transform3D(
 		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), Vector3(0.0, 25.0, 40.0)
 	)
@@ -1329,16 +1206,7 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 	_done("_every_outcome_is_reported_on_the_hud")
 
 
-# ---------------------------------------------------------------------------
-# Findings from the cumulative review
-# ---------------------------------------------------------------------------
 
-
-## AL-02. Nothing here proved the autopilot was actually wired to the detector:
-## the old check only asserted a NodePath was non-empty, and the scenario turns
-## the client's polling off and injects boxes directly. Deleting the whole
-## subscription left every gate green with the feature dead in the game. This
-## drives the client's own signal and requires the autopilot to answer.
 func _the_autopilot_hears_the_detector_it_ships_with() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -1390,16 +1258,7 @@ func _the_autopilot_hears_the_detector_it_ships_with() -> void:
 	_done("_the_autopilot_hears_the_detector_it_ships_with")
 
 
-## AL-12 and AL-17. The no-progress rule had exactly one test, asserting its
-## message was non-empty, which is why a band between the rule's cut-off and the
-## descent trigger went unnoticed: a drone held anywhere inside it hung under
-## automatic control forever. Both distances are driven here.
 func _an_approach_that_cannot_close_is_abandoned() -> void:
-	# Distances measured rather than guessed. Pinned at 3.5 m and 4.0 m from the
-	# pad at 20 m up with the camera at -60 degrees, the (stable) target sits
-	# 2.15 m and 2.75 m away - inside the band the old rule refused to police,
-	# and still too far to trigger the descent, so nothing else can catch them.
-	# 6.0 m and 12.0 m sit outside it and are held as controls.
 	for held_at in [3.5, 4.0, 6.0, 12.0]:
 		var built := await _scene_with_autopilot()
 		var scene: Node = built[0]
@@ -1452,15 +1311,7 @@ func _an_approach_that_cannot_close_is_abandoned() -> void:
 			"target %.2f m away; ended %s (%s) after %.2f s" % [
 				target_distance, AutopilotScript.state_text(autopilot.get_state()),
 				AutopilotScript.abort_text(autopilot.get_abort_reason()), waited])
-		# Without this the case could quietly stop being the case it was chosen
-		# for: a target that drifted under descent_start_radius would be caught
-		# by the descent watchdog instead, and prove nothing about this rule.
 		if held_at <= 4.0:
-			# Measured across the whole run rather than once at the start, and
-			# paired with "never descended". Both abort rules report the same
-			# NO_PROGRESS, so without this the descent watchdog could silently
-			# take over if a refined target ever drifted under the radius, and
-			# every check here would still pass while proving nothing.
 			_check("the_pinned_case_at_%.1f_m_really_sits_in_the_old_dead_band" % held_at,
 				closest_target > autopilot.descent_start_radius
 					and farthest_target < autopilot.descent_start_radius
@@ -1479,9 +1330,6 @@ func _an_approach_that_cannot_close_is_abandoned() -> void:
 	_done("_an_approach_that_cannot_close_is_abandoned")
 
 
-## AL-16. Both watchdogs used to sit under the approach, so a descent that
-## stopped descending held the drone indefinitely with no way out but the
-## cancel key.
 func _a_descent_that_stops_descending_is_abandoned() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -1543,11 +1391,6 @@ func _a_descent_that_stops_descending_is_abandoned() -> void:
 	_done("_a_descent_that_stops_descending_is_abandoned")
 
 
-## AL-15. Height above the target is signed, and touchdown was tested only
-## against its upper bound, so a target that was not below the drone reported a
-## completed landing in mid-air and handed the drone back as though it were
-## down. Nothing this autopilot does ever climbs, so such a target cannot be
-## landed on at all and is refused up front.
 func _a_target_that_is_not_below_the_drone_is_refused() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -1561,10 +1404,6 @@ func _a_target_that_is_not_below_the_drone_is_refused() -> void:
 		Vector2i(16, 16)
 	)
 
-	# Sitting on the pad: the pad is detected, the estimate is perfectly good,
-	# and there is still nothing to land on. The offer must simply not appear -
-	# refusing after a key press would have to either do nothing visible or
-	# announce a failure about a pad that is in perfect order.
 	drone.global_transform = Transform3D(
 		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP),
 		helipad.global_position + Vector3(0.0, 0.30, 0.0)
@@ -1620,9 +1459,6 @@ func _a_target_that_is_not_below_the_drone_is_refused() -> void:
 	_done("_a_target_that_is_not_below_the_drone_is_refused")
 
 
-## AL-01. The FPV pitch keys were read unconditionally, and they aim the very
-## camera the target estimate is measured from - so mid-landing they dragged
-## the target across the ground or pushed the pad out of frame entirely.
 func _the_camera_is_locked_while_a_landing_runs() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -1688,9 +1524,6 @@ func _the_camera_is_locked_while_a_landing_runs() -> void:
 	_done("_the_camera_is_locked_while_a_landing_runs")
 
 
-## AL-05. Recovering from a terminal state was driven from the HUD, which
-## contradicted the controller's own reason for subscribing to detections
-## directly. A scene without a HUD must still be able to offer a second landing.
 func _a_finished_landing_clears_itself_without_a_hud() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -1742,9 +1575,6 @@ func _a_finished_landing_clears_itself_without_a_hud() -> void:
 	_done("_a_finished_landing_clears_itself_without_a_hud")
 
 
-## AL-03. The selection digits are also typing into the settings menu's own
-## numeric field while it is open. A press while that menu is covering the
-## screen must not start a landing the player cannot even see being offered.
 func _the_landing_keys_yield_to_the_settings_menu() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -1798,13 +1628,6 @@ func _the_landing_keys_yield_to_the_settings_menu() -> void:
 	_done("_the_landing_keys_yield_to_the_settings_menu")
 
 
-## P3-01. The per-step limit compares each estimate with the CURRENT target and
-## then adopts it, so a walk of many small steps could migrate the target
-## arbitrarily far from the point the player approved without ever tripping it -
-## and a normal approach carries twenty or more refinements. That matters
-## because the step rule is what the estimator's documentation names as the
-## thing that catches its worst case, a flat roof read as a landing site 28 m
-## from the pad. Reached in three small steps, nothing caught it.
 func _a_target_that_walks_away_in_small_steps_is_caught() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -1864,11 +1687,6 @@ func _a_target_that_walks_away_in_small_steps_is_caught() -> void:
 	_done("_a_target_that_walks_away_in_small_steps_is_caught")
 
 
-## P3-06. The descent guard tests height < 0 and the touchdown test tests
-## height <= touchdown_height, leaving a band between them. A target that rose
-## into that band during the approach satisfied the touchdown test on the very
-## first descending frame: a completed landing reported after a purely
-## horizontal flight, having never descended a centimetre.
 func _a_target_that_rises_into_the_touchdown_band_is_not_a_landing() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -1880,10 +1698,6 @@ func _a_target_that_rises_into_the_touchdown_band_is_not_a_landing() -> void:
 	scene.add_child(stub)
 	autopilot.estimator_path = autopilot.get_path_to(stub)
 	autopilot._estimator = stub
-	# Deliberately low. The rise needed to reach the touchdown band has to stay
-	# inside max_target_drift_metres, or the cumulative drift rule catches the
-	# walk first and this check proves nothing about the descent boundary - which
-	# is exactly what happened at 20 m up.
 	drone.global_transform = Transform3D(
 		Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), Vector3(0.0, 10.0, 6.0)
 	)
@@ -1918,9 +1732,6 @@ func _a_target_that_rises_into_the_touchdown_band_is_not_a_landing() -> void:
 			AutopilotScript.state_text(autopilot.get_state()),
 			AutopilotScript.abort_text(autopilot.get_abort_reason()),
 			height_at_end, drone.global_position.y])
-	# Specifically TARGET_UNUSABLE, not just "some abort". If the cumulative
-	# drift rule caught the walk instead, this case never reached the descent
-	# boundary it exists to test and would prove nothing about it.
 	var total_drift: float = Vector3(0.0, 0.2, 0.0).distance_to(
 		Vector3(autopilot.get_target()))
 	_check("it_is_called_what_it_is",
@@ -1938,11 +1749,6 @@ func _a_target_that_rises_into_the_touchdown_band_is_not_a_landing() -> void:
 	_done("_a_target_that_rises_into_the_touchdown_band_is_not_a_landing")
 
 
-## P5-01. Every guard in this controller was vertical, so touchdown was a pure
-## height test and never asked whether anything was underneath the drone. The
-## descent may begin up to descent_start_radius away, which is enough to be off
-## the edge of whatever the target sits on - measured before the fix as a
-## reported landing at a roof edge with 30.44 m of open air below.
 func _touchdown_requires_being_over_the_target() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2020,11 +1826,6 @@ func _touchdown_requires_being_over_the_target() -> void:
 	_done("_touchdown_requires_being_over_the_target")
 
 
-## P5-03. The offer must not outlive the detection. Relying on the detector to
-## say so is not enough: its client stops polling for three reasons and
-## announces only one, so hiding the FPV panel - which it does to itself on a
-## short window - simply stopped the stream and left the last estimate standing
-## indefinitely, with a landing still approvable against it.
 func _an_offer_expires_when_the_detector_goes_quiet() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2045,15 +1846,6 @@ func _an_offer_expires_when_the_detector_goes_quiet() -> void:
 	_check("a_fresh_detection_is_offered", autopilot.can_select(),
 		"can_select = %s" % autopilot.can_select())
 
-	# Counted in frames, not seconds. The age ticks on the process delta while
-	# this loop advances process frames, so any threshold expressed in simulated
-	# seconds would mean something different here than it does in the
-	# controller - which is exactly how the first version of this check ended up
-	# proving nothing at all.
-	#
-	# The control comes first: with refreshes arriving, the offer must survive
-	# far longer than the expiry, or the silence check below would pass on an
-	# offer that was never up in the first place.
 	var refreshed_frames := 0
 	var stayed_offered := true
 	while refreshed_frames < 600:
@@ -2123,12 +1915,6 @@ func _roof_edge(scene: Node, drone: CharacterBody3D, path: String) -> Dictionary
 	return {"roof_y": roof_y, "edge_x": edge_x, "centre": centre}
 
 
-## P6-01. touchdown_radius bounds the distance to the latched target POINT, and
-## a point near the edge of a raised surface has open air a few centimetres
-## beside it. Measured with the radius bound already in place: a target on
-## Building7's roof near the edge was approved and reported landed with the
-## ground 30.44 m below. Proximity is not the same question as "is there
-## anything underneath", so touchdown asks the world.
 func _a_landing_over_open_air_is_not_a_landing() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2216,14 +2002,6 @@ func _a_landing_over_open_air_is_not_a_landing() -> void:
 	_done("_a_landing_over_open_air_is_not_a_landing")
 
 
-## P6-03. The other half of the same fix: holding altitude instead of sinking
-## when the touchdown band is reached without having earned a landing.
-##
-## Driven over a ledge, not over the pad. Over the pad the ground itself stops
-## the drone, so removing the hold changes nothing and the check proves nothing -
-## which is exactly what the first version of this test did. Over open air there
-## is nothing to catch it, and the hold is the only thing between the drone and
-## a long fall.
 func _a_landing_that_arrives_low_creeps_in_rather_than_sinking() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2263,9 +2041,6 @@ func _a_landing_that_arrives_low_creeps_in_rather_than_sinking() -> void:
 		waited += step
 	var reached_descent: bool = autopilot.get_state() == AutopilotScript.State.DESCENDING
 
-	# In the touchdown band, just beyond the edge, over nothing - and then LEFT
-	# ALONE. Nothing here holds the drone up but the autopilot's own decision to
-	# stop descending.
 	drone.global_position = Vector3(edge_x + 0.5, roof_y + 0.30, centre.z)
 	drone.velocity = Vector3.ZERO
 	var lowest := INF
@@ -2277,19 +2052,10 @@ func _a_landing_that_arrives_low_creeps_in_rather_than_sinking() -> void:
 
 	_check("the_ledge_case_reached_the_descent",
 		reached_descent, "state was %s" % AutopilotScript.state_text(autopilot.get_state()))
-	# Against the target's own height, not the roof's. Measured from the roof the
-	# drone can sink all the way to its target before this notices, because the
-	# below-target abort fires first - so the roof form of this check passes with
-	# the hold removed.
 	_check("arriving_low_over_a_ledge_holds_altitude_instead_of_sinking",
 		lowest > target.y + autopilot.touchdown_height * 0.4,
 		"lowest y was %.3f over %.2f s, against a target at %.2f and a band of %.2f" % [
 			lowest, flown, target.y, autopilot.touchdown_height])
-	# The outcome, which is what actually discriminates. Holding altitude lets
-	# the drone creep back over the roof and land. Without the hold it sinks
-	# past its own target within half a second and is abandoned as unusable -
-	# and it does so before falling far enough for the altitude check above to
-	# notice, which is why that one alone proves nothing.
 	_check("holding_altitude_is_what_turns_the_ledge_case_into_a_landing",
 		autopilot.get_state() == AutopilotScript.State.LANDED
 			and autopilot.get_abort_reason() != AutopilotScript.Abort.TARGET_UNUSABLE,
@@ -2306,12 +2072,6 @@ func _a_landing_that_arrives_low_creeps_in_rather_than_sinking() -> void:
 
 
 
-## P6-02. The offer's age has to allow for the detector's real publish cadence,
-## not its poll interval. The timer free-runs, so a tick landing while a request
-## is outstanding is dropped and the gap between two published detections
-## stretches to the interval plus the round trip. Measured against the real
-## client, a 1.0 s poll left a 2.003 s gap - which a flat 1.5 s age treated as
-## silence, withdrawing the offer during ordinary healthy detection.
 func _the_offer_age_allows_for_the_detectors_real_cadence() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -2344,12 +2104,6 @@ func _the_offer_age_allows_for_the_detectors_real_cadence() -> void:
 			interval, timeout, allowed, worst_gap])
 	client.request_timeout_seconds = original_timeout
 	await process_frame
-	# Behaviour, not arithmetic. The check below compares two numbers; this one
-	# ages a real target out through _process on a scene that actually has a
-	# detection client wired, and requires the offer to outlive the flat floor.
-	# Without the cadence-aware age the offer dies at the floor instead, which
-	# is the defect this fix exists for - and which the arithmetic check alone
-	# could not see, because the test scene it used wires no client at all.
 	client.poll_interval_seconds = 1.0
 	await process_frame
 	var floor_seconds: float = autopilot.live_target_max_age_seconds
@@ -2376,11 +2130,6 @@ func _the_offer_age_allows_for_the_detectors_real_cadence() -> void:
 	_done("_the_offer_age_allows_for_the_detectors_real_cadence")
 
 
-## P6-13. The per-step and cumulative target bounds raise the same abort reason,
-## so a test whose jump also breaks the cumulative bound cannot tell which rule
-## fired - and deleting the per-step rule left the gate green. This one moves
-## the target by more than one step allows while staying inside the cumulative
-## bound, so only the per-step rule can catch it.
 func _one_oversized_step_is_caught_even_within_the_cumulative_bound() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2433,12 +2182,6 @@ func _one_oversized_step_is_caught_even_within_the_cumulative_bound() -> void:
 	_done("_one_oversized_step_is_caught_even_within_the_cumulative_bound")
 
 
-## P8-01. The drone exclusion on the ground probe is the only thing stopping the
-## probe being satisfied by the drone's own stale collider, which would make the
-## one guard that decides whether there is ground under an aircraft fail OPEN.
-## It needs two things at once - a reposition with a vertical component, and a
-## read issued from inside the physics step - so it is driven here rather than
-## left to the shipped tests, none of which produce that combination.
 func _the_ground_probe_is_never_satisfied_by_the_drone_itself() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2490,25 +2233,13 @@ func _the_ground_probe_is_never_satisfied_by_the_drone_itself() -> void:
 	_done("_the_ground_probe_is_never_satisfied_by_the_drone_itself")
 
 
-## Builds one entry of the set HelipadDetectionClient publishes.
-##
-## The client's own inner class rather than a stand-in, so these tests exercise
-## the same object the shipped consumers read - a Dictionary would not, since
-## GDScript has no dot access for one and every consumer reads .box/.confidence.
 func _detection(
 	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
 ) -> Object:
-	# track_id defaults to the number, which gives each number one stable
-	# identity for the whole of a case - what these tests mean when they report
-	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
-	# different pad, passes a different track_id explicitly.
 	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
 		box, confidence, number, number if track_id < 0 else track_id
 	)
 
-## Two real pads, two numbers, and the drone must fly to the one whose key was
-## pressed. This is the invariant the whole selection layer exists for: getting
-## it wrong lands the drone somewhere the player did not choose.
 func _the_number_pressed_is_the_pad_flown_to() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2559,10 +2290,6 @@ func _the_number_pressed_is_the_pad_flown_to() -> void:
 		"target %s is %.2f m from pad 2 and %.2f m from pad 1" % [
 			str(target), to_far, to_near])
 
-	# The selection is part of the landing, not of the autopilot. Once the
-	# landing is over an idle autopilot must not still be answering that it is
-	# flying to pad 2 - get_selected_number() is public, and the HUD and these
-	# tests both read it.
 	autopilot.cancel()
 	autopilot.reset()
 	await process_frame
@@ -2625,12 +2352,6 @@ func _the_pads_not_chosen_are_tracked_and_never_flown_to() -> void:
 		if not autopilot.is_running():
 			break
 
-	# Explicitly typed: autopilot is a plain Node here, so get_target() carries no
-	# static type and := has nothing to infer from.
-	# Asserted BEFORE the drift, because the drift check alone is not enough: if
-	# an unchosen pad did reach the target it would move it by tens of metres at
-	# once, which trips the jump abort, which ends the loop - leaving a target
-	# that barely moved and a check that passes for the wrong reason.
 	_check("the_landing_is_still_running_with_the_other_pad_in_view",
 		autopilot.is_running(),
 		"state = %s, abort = %s - the other pad interfered with the landing" % [
@@ -2695,10 +2416,6 @@ func _a_number_that_is_not_on_offer_starts_nothing() -> void:
 	_done("_a_number_that_is_not_on_offer_starts_nothing")
 
 
-## The detection watchdog belongs to the selected pad alone. A second pad still
-## in frame must not be able to hold a landing open whose own target is gone -
-## that would fly the drone blind at a stale position for as long as anything
-## else was visible.
 func _another_pad_in_frame_cannot_keep_a_lost_landing_alive() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2754,17 +2471,6 @@ func _another_pad_in_frame_cannot_keep_a_lost_landing_alive() -> void:
 	await process_frame
 	_done("_another_pad_in_frame_cannot_keep_a_lost_landing_alive")
 
-## The number is a key, not an identity, and this is the case that proves the
-## autopilot knows the difference.
-##
-## Found in review. The client releases a number after its grace period and
-## hands it to the next new pad; an approach waits longer than that before
-## giving up. In the window between, a pad entering frame took the freed number
-## and the autopilot adopted it as the pad the player had chosen - the target
-## walked 14.68 m onto it, and an approach that should have aborted at 3.03 s
-## was still running at 8.02 s. Matching on the client's never-reused track_id
-## instead of the number is what closes it, and this is what would notice if
-## that ever went back to matching on the number.
 func _a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2787,10 +2493,6 @@ func _a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad() -> voi
 		autopilot.select(1), "selected %d" % autopilot.get_selected_number())
 	var chosen_target: Vector3 = autopilot.get_target()
 
-	# A DIFFERENT pad, reported under the very same number 1 - which is exactly
-	# what the client does once the chosen pad's number has been released - but
-	# carrying its own identity. Offset well inside the 12 m jump bound, so
-	# nothing but the identity check can refuse it.
 	var impostor := Rect2i(
 		chosen_box.position + Vector2i(int(chosen_box.size.x * 0.6), 0), chosen_box.size
 	)
@@ -2818,9 +2520,6 @@ func _a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad() -> voi
 	await process_frame
 	_done("_a_pad_that_inherits_the_chosen_number_is_still_not_the_chosen_pad")
 
-## R1-02. A landing already running must not be replaced by pressing another
-## number: the drone would swap targets mid-flight with no cancel, no announced
-## state change, and the pad it was descending onto simply abandoned.
 func _a_second_number_cannot_hijack_a_running_landing() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2874,9 +2573,6 @@ func _a_second_number_cannot_hijack_a_running_landing() -> void:
 	_done("_a_second_number_cannot_hijack_a_running_landing")
 
 
-## R1-03. Past the ninth pad there is no key, so there is nothing to press. Such
-## a pad is still drawn - the overlay reports what it was given - but it must
-## never become something the autopilot will fly to.
 func _a_pad_with_no_number_is_not_offered_and_not_selectable() -> void:
 	var built := await _scene_with_autopilot()
 	var scene: Node = built[0]
@@ -2914,15 +2610,6 @@ func _a_pad_with_no_number_is_not_offered_and_not_selectable() -> void:
 	await process_frame
 	_done("_a_pad_with_no_number_is_not_offered_and_not_selectable")
 
-## A-FUNCTIONAL names roof pads specifically, and until this case existed no
-## gate ever completed a landing on one - the roof pads were placed, measured
-## and detected, but never flown to.
-##
-## The estimator is surface-agnostic by construction: it raycasts and takes
-## whatever it hits, with no assumption that the ground is at y = 0. This case
-## is what turns that from an argument into a measurement, at all three heights,
-## because "it should work" is exactly the claim the ground-probe defect in the
-## previous phase disproved.
 func _a_landing_completes_on_a_roof_pad_at_every_height() -> void:
 	var roofs := [
 		["HelipadRoofLow", Vector3(-42.0, 12.0, -42.0)],
@@ -2982,19 +2669,6 @@ func _a_landing_completes_on_a_roof_pad_at_every_height() -> void:
 		await process_frame
 	_done("_a_landing_completes_on_a_roof_pad_at_every_height")
 
-## The other half of the identity seam, and until this case existed it was
-## gated nowhere.
-##
-## Every other landing case fabricates its detections: the helper builds a
-## TrackedDetection with track_id defaulted to the number, so the client's own
-## _assign_numbers never ran into a landing anywhere in the suite. Review
-## measured what that hid - emitting NO_TRACK instead of a real identity passed
-## all fifteen gates, while on the shipped scene every landing aborted at 3.01 s
-## after 437 real polls with the pad in plain sight.
-##
-## So this drives the REAL client through its own HTTP response handler, with a
-## real service-shaped body, and lets the identities it assigns be the ones the
-## landing runs on. Nothing here builds a detection by hand.
 func _a_landing_runs_on_the_identities_the_shipped_client_assigns() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]
@@ -3026,9 +2700,6 @@ func _a_landing_runs_on_the_identities_the_shipped_client_assigns() -> void:
 	_check("a_landing_starts_from_the_clients_own_answer",
 		autopilot.select(1), "select(1) on the client-published pad -> selected %d" % autopilot.get_selected_number())
 
-	# Flown entirely on what the client publishes. If the identities it assigns
-	# were not real, the selected pad would stop matching and this would abort
-	# with the pad still in shot.
 	var step := 1.0 / float(Engine.physics_ticks_per_second)
 	var elapsed := 0.0
 	var since := 0.4
@@ -3095,14 +2766,6 @@ func _publish_empty_through_client(client: Node) -> void:
 		HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), body
 	)
 
-## Which key was pressed must decide which pad is flown to.
-##
-## Every key case in this suite pressed 1, and every landing case called
-## select() directly, so nothing anywhere watched the step between the two:
-## review measured that replacing select(number) with select(1) in the HUD -
-## the exact inversion of this feature - passed twelve of twelve gates. Pads are
-## chosen here by pressing their own keys, through the viewport, so the digit
-## that reaches the autopilot is the digit the player pressed.
 func _the_key_pressed_decides_which_pad_is_flown_to() -> void:
 	var built := await _shipped_scene()
 	var scene: Node = built[0]

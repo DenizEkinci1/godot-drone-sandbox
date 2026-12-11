@@ -1,50 +1,15 @@
 extends SceneTree
-##
-## E2E2 - the ten-minute soak.
-##
-## Runs the real scene, in a real window, uninterrupted, for a full ten minutes
-## with all four features active and the drone continuously crossing the
-## degradation bands, and asks whether anything drifts.
+## Ten-minute soak with every feature running. Checks that frame time, memory,
+## node and object counts stay flat and the detection history stays capped.
+## Needs a window. Writes a JSON report to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/soak_probe.gd
-##
-## What is measured, and why it is not simply the frame rate:
-##
-## tests/fpv_render_probe.gd already documents that on this machine the main
-## loop stays pinned to the display refresh whatever is asked of it - vsync
-## disabled, Engine.max_fps zeroed, all of it still delivers the monitor's rate.
-## Godot's own documentation adds that TIME_FPS is only updated once a second.
-## So an average frame rate here would read the monitor back to itself and would
-## say "60" however expensive the scene became. It is recorded, because it is
-## what the acceptance criterion names, but it is not what the pass rests on.
-##
-## What carries the signal instead is drift over the run, which is exactly the
-## workflow Unity's own memory-leak documentation prescribes and what Godot's
-## Performance monitors are for: static memory, live node and object counts, and
-## orphaned nodes - which Godot documents as a leak indicator. Each is compared
-## between the first third of the run and the last third, so a slow upward trend
-## is caught rather than a single end-of-run reading that a garbage collection
-## could have flattered. Frame time is compared the same way, which does
-## discriminate even under a pinned loop: a loop pinned at 16.7ms that starts
-## missing its deadline shows up as a rising mean and as late frames.
-##
-## Every threshold is an @export-style constant here with its reasoning, so a
-## failure says which budget was exceeded and by how much rather than just
-## "soak failed".
 
 const DEFAULT_EVIDENCE_NAME := "FINAL-POLISH-SOAK.json"
 const DEFAULT_SCENARIO_ID := "E2E2"
 const DEFAULT_RESULT_LABEL := "SOAK"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/soak_probe.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Every gate a borrowing contract runs carries this pair, under one rule: a gate
-## run under a borrowing contract writes under that contract's namespace. The
-## default is left exactly as it was, so the owning contract's own flagless
-## reproduction command is untouched. Review pass 12 found this gate among four
-## that still wrote their owners' sealed artifacts while only two had been given
-## the flag - a site-level fix mistaken for a class-level one.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -53,8 +18,7 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record. A run told to write somewhere else is
-## not the owning contract's scenario and must not claim to be it.
+## Scenario id for the report. A run with a custom report name uses its own.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -65,9 +29,6 @@ func _requested_scenario_id() -> String:
 	return DEFAULT_SCENARIO_ID
 
 
-## The invocation that produced this artifact, flags and all. Recording the bare
-## command would have a redirected run claim to be the flagless one, whose
-## artifact is somebody else's proof.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -79,8 +40,7 @@ func _evidence_path() -> String:
 	return "res://test-output/%s" % _requested_evidence_name()
 
 
-## The result line's prefix: unchanged for the flagless run, so the owning
-## contract's logs read as they always did.
+## Prefix of the result line. A run with a custom report name uses its id.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return DEFAULT_RESULT_LABEL
@@ -88,8 +48,7 @@ func _result_label() -> String:
 
 const TEST_SETTINGS_PATH := "user://__final_polish_soak_settings.cfg"
 
-## Full duration. The acceptance criterion is a ten-minute uninterrupted run, so
-## this is ten real minutes rather than an accelerated proxy.
+## Ten real minutes, not an accelerated stand-in.
 const SOAK_SECONDS := 600.0
 ## How often a sample is taken. Every two seconds gives 300 samples, enough for
 ## a trend without the sampling itself becoming the load being measured.
@@ -97,13 +56,7 @@ const SAMPLE_INTERVAL_SECONDS := 2.0
 ## Samples ignored at the start, while shaders compile and the scene settles.
 const WARMUP_SECONDS := 10.0
 
-## Static memory may grow by at most this much between the first and last third.
-## The ring buffer, the history and the shader cache all legitimately settle
-## into a steady size; what must not happen is unbounded growth.
 const MAX_MEMORY_GROWTH_BYTES := 8 * 1024 * 1024
-## Orphans are nodes outside the tree. Godot's documentation calls them a leak
-## indicator, and this scene creates none by design, so the count must not rise
-## at all across the run.
 const MAX_ORPHAN_GROWTH := 0
 ## Live nodes and objects settle at a fixed count: the history panel recycles
 ## its rows and nothing else is created per frame.
@@ -113,27 +66,10 @@ const MAX_OBJECT_GROWTH := 256
 ## last third of the run.
 const MAX_FRAME_TIME_GROWTH_RATIO := 1.10
 
-## How far out the drone flies. Past lost_distance, so every lap crosses the
-## clean band, the degradation ramp and a full blackout, exercising the
-## detection gate's suspend and resume repeatedly.
 const FLIGHT_RADIUS_METRES := 320.0
 ## Seconds for one out-and-back lap.
 const LAP_SECONDS := 40.0
 
-## Detection traffic is driven synthetically, by emitting the client's own
-## outcome signals rather than by running the Python service.
-##
-## That is deliberate and it is what makes this check mean anything: without it
-## no detection ever fires here, the history stays empty for the whole run, and
-## the "history stays within its cap" and "no nodes accumulate" checks would
-## pass while proving nothing about the feature they name. What the soak is
-## looking for is drift on the Godot side - rows created and recycled, entries
-## appended and evicted - and these signals are the exact interface the history
-## and its panel consume, so driving them exercises the real code path. The HTTP
-## path itself is not what this measures and is covered live elsewhere.
-##
-## One sighting every few seconds fills the 50-entry ring many times over across
-## ten minutes, so eviction runs continuously rather than never.
 const SECONDS_PER_SIGHTING := 2.5
 const SIGHTING_HOLD_SECONDS := 1.0
 
@@ -281,9 +217,6 @@ func _max(field: String) -> int:
 	return highest
 
 
-## First third against last third. A trend, not an end-point: a single final
-## reading can be flattered by whatever the engine happened to release just
-## before it, and would miss a slow steady climb entirely.
 func _evaluate(elapsed: float, sightings_driven: int) -> void:
 	_check("the_run_lasted_the_full_ten_minutes", elapsed >= SOAK_SECONDS,
 		"ran for %.1f seconds against a %.0f second target" % [elapsed, SOAK_SECONDS])
@@ -335,10 +268,6 @@ func _evaluate(elapsed: float, sightings_driven: int) -> void:
 		"%.3f ms in the first third, %.3f in the last: ratio %.3f against a %.2f ceiling" % [
 			frame_first, frame_last, ratio, MAX_FRAME_TIME_GROWTH_RATIO])
 
-	# The history is the one structure that grows with events rather than with
-	# time, so its cap is what keeps the run bounded. Asserted directly - and
-	# only after confirming it was actually filled far past that cap, because
-	# "never exceeded 50" is trivially true of a history nothing ever wrote to.
 	_check("the_history_was_driven_well_past_its_own_cap",
 		sightings_driven > 100,
 		"%d sightings driven against a 50-entry cap" % sightings_driven)
@@ -346,9 +275,6 @@ func _evaluate(elapsed: float, sightings_driven: int) -> void:
 		_max("history_entries") <= 50 and _max("history_entries") > 0,
 		"the history peaked at %d entries against a cap of 50" % _max("history_entries"))
 
-	# Recorded, not asserted: under a loop pinned to the display refresh this
-	# reads the monitor back to itself. It is here because the acceptance
-	# criterion names frame rate, and it would still catch a catastrophic drop.
 	var fps_first := _mean("fps", first_from, first_to)
 	var fps_last := _mean("fps", last_from, last_to)
 	_check("the_frame_rate_does_not_collapse", fps_last >= fps_first * 0.5,
@@ -358,7 +284,7 @@ func _evaluate(elapsed: float, sightings_driven: int) -> void:
 
 func _write_evidence(elapsed: float, sightings_driven: int) -> void:
 	var evidence := {
-		# Binding fields the contract's scenario record is checked against.
+		# Fields that identify the run.
 		"scenario_id": _requested_scenario_id(),
 		"kind": "integrated-e2e",
 		"baseline_id": "BASELINE-FINAL-POLISH-SOAK",
@@ -404,18 +330,9 @@ func _write_evidence(elapsed: float, sightings_driven: int) -> void:
 	print("  evidence: %s (%d samples)" % [_evidence_path(), _samples.size()])
 
 
-## Builds one entry of the set HelipadDetectionClient publishes.
-##
-## The client's own inner class rather than a stand-in, so these tests exercise
-## the same object the shipped consumers read - a Dictionary would not, since
-## GDScript has no dot access for one and every consumer reads .box/.confidence.
 func _detection(
 	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
 ) -> Object:
-	# track_id defaults to the number, which gives each number one stable
-	# identity for the whole of a case - what these tests mean when they report
-	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
-	# different pad, passes a different track_id explicitly.
 	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
 		box, confidence, number, number if track_id < 0 else track_id
 	)

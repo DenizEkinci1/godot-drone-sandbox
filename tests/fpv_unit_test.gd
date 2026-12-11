@@ -1,12 +1,5 @@
 extends SceneTree
-##
-## FG2 - FPV rig unit gate.
-##
-## Instantiates the real drone scene and asserts the boundaries the FPV rig
-## promises. Everything here is provable without a rendering device: the mount,
-## the pose sync, the exported surface, the cadence gate and the graceful path
-## when no image can be produced. Real capture and ring eviction need a drawn
-## frame and are proven by the windowed probe instead.
+## FPV rig: mount, pose sync, exports, capture cadence and the headless path.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/fpv_unit_test.gd
 
@@ -35,10 +28,6 @@ func _run() -> void:
 	await physics_frame
 	await process_frame
 
-	# Resolve every node up front and fail fast if the scene is not wired as
-	# expected. Reaching into a missing node mid-test leaves the SceneTree
-	# running with no path to quit(), and a gate that hangs is worse than one
-	# that fails.
 	var required := {
 		"VisualPivot": Node3D,
 		"VisualPivot/FpvRig": Node3D,
@@ -139,9 +128,6 @@ func _fpv_camera_applies_the_exported_pitch(rig: RigScript, fpv: Camera3D) -> vo
 		"lens pitch %.3f deg vs export %.3f deg" % [pitch, rig.fpv_pitch_degrees])
 
 
-## fpv_pitch_degrees is written by code (the arrow-key sweep below), not only
-## dragged in the Inspector, so the export_range slider bound is not what
-## actually protects the camera from an absurd angle - the setter has to.
 func _the_pitch_setter_clamps_out_of_range_values(rig: RigScript) -> void:
 	rig.fpv_pitch_degrees = -500.0
 	_check("the_setter_clamps_a_value_far_below_the_minimum",
@@ -157,11 +143,6 @@ func _the_pitch_setter_clamps_out_of_range_values(rig: RigScript) -> void:
 	await process_frame
 
 
-## The whole point of the feature: holding Down tilts the lens further toward
-## the ground, holding Up brings it back level, and holding either long enough
-## reaches its clamp rather than overshooting past it. Driven through the real
-## Input actions - the same ones a key press feeds - not by calling a method
-## directly, since the input wiring itself is what this proves.
 func _arrow_keys_sweep_the_pitch_and_reach_the_lens(rig: RigScript, fpv: Camera3D) -> void:
 	rig.get_parent().rotation = Vector3.ZERO
 	rig.fpv_pitch_degrees = -12.0
@@ -180,10 +161,6 @@ func _arrow_keys_sweep_the_pitch_and_reach_the_lens(rig: RigScript, fpv: Camera3
 		after_a_few_frames < -12.0,
 		"fpv_pitch_degrees moved to %.2f (expected below -12.0)" % after_a_few_frames)
 
-	# Held long enough, Down must reach the clamp and stop exactly there -
-	# never past it, and never short of it given enough time. The frame count
-	# is generous rather than derived from a measured delta, so the check does
-	# not depend on how fast this machine happens to run headless.
 	Input.action_press("fpv_pitch_down")
 	for i in range(700):
 		await process_frame
@@ -219,9 +196,6 @@ func _arrow_keys_sweep_the_pitch_and_reach_the_lens(rig: RigScript, fpv: Camera3
 func _fpv_camera_leans_with_the_visual_pivot(
 	drone: DroneScript, pivot: Node3D, rig: RigScript, fpv: Camera3D
 ) -> void:
-	# The controller lerps the pivot back toward its velocity-derived target on
-	# every physics frame, so its physics step is paused here; otherwise the
-	# lean under test decays before the lens can be sampled.
 	drone.set_physics_process(false)
 	pivot.rotation = Vector3.ZERO
 	await process_frame
@@ -300,9 +274,6 @@ func _buffer_bound_never_drops_below_one_frame(rig: RigScript) -> void:
 ## Headless has no rendering device. Capture must say so and return nothing
 ## rather than crash, block on a frame that will never be drawn, or store junk.
 func _capture_degrades_gracefully_without_a_rendering_device(rig: RigScript) -> void:
-	# The resolution exports were exercised just above, and a resize holds the
-	# readback off for a couple of frames; let those elapse so this measures the
-	# no-device path rather than the not-yet-drawn one.
 	await _advance(4)
 	_check("capability_is_unknown_before_anything_tries",
 		rig.get_feed_capability() == rig.FeedCapability.UNKNOWN
@@ -324,17 +295,13 @@ func _capture_degrades_gracefully_without_a_rendering_device(rig: RigScript) -> 
 		"capability is %d after a failed probe" % rig.get_feed_capability())
 
 
-## Drives the cadence with controlled deltas. Headless frames advance far faster
-## than real time, so a wall-clock wait would never reach a 4 Hz interval inside
-## a bounded number of frames; _process is the engine's own entry point and is
-## called here directly with a known delta.
 func _the_cadence_gate_fires_only_after_the_interval(rig: RigScript) -> void:
 	rig.set_process(false)
 	rig.capture_enabled = true
 	var interval := rig.get_capture_interval()
 
 	# The latch from the earlier probe would suppress the cadence entirely, so
-	# the gate is measured on a second rig that has not probed yet.
+	# the cadence is measured on a second rig that has not probed yet.
 	var fresh := (load("res://scenes/drone.tscn") as PackedScene).instantiate()
 	root.add_child(fresh)
 	await process_frame
@@ -356,9 +323,6 @@ func _the_cadence_gate_fires_only_after_the_interval(rig: RigScript) -> void:
 		"crossing the interval produced %d attempt(s)" % (
 			probe.get_skipped_capture_count() - before_long))
 
-	# A frame hitch must drop the captures it missed, not fire a burst that
-	# exceeds the declared rate. Measured on a second fresh rig, because the one
-	# above has now latched off after its failed probe.
 	var burst_scene := (load("res://scenes/drone.tscn") as PackedScene).instantiate()
 	root.add_child(burst_scene)
 	await process_frame
@@ -412,9 +376,6 @@ func _every_tuning_value_is_exported(rig: RigScript) -> void:
 		"missing exports: %s" % str(missing))
 
 
-## A caller writing into a frame it was handed must not reach into the ring.
-## Without a device the ring stays empty, so this checks the copy contract on
-## the empty path and the windowed probe checks it on a real frame.
 func _handed_out_frames_are_copies(rig: RigScript) -> void:
 	var handed := rig.get_latest_frame()
 	handed.append(1)

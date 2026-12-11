@@ -1,93 +1,53 @@
 extends SceneTree
-##
-## FG — LiDAR sensor, clustering and trigger, headless.
+## LiDAR sensor, ground removal, clustering, the scan key and the panel.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/lidar_unit_test.gd
-##
-## Raycasts work without a rendering device, which is what lets this gate be
-## headless and deterministic: the same pose against the same static geometry
-## returns the same cloud every run. Measured during discovery rather than
-## assumed - the first probe returned a hit from a headless run.
-##
-## Two things this gate deliberately does NOT measure, because headless cannot:
-## the HUD layout and the per-frame cost. Headless runs a 64x64 viewport, so
-## bottom-anchored controls collapse - the control hint measures at (20, 20)
-## instead of (20, 676) and every panel hides itself for lack of room. Both
-## belong to tests/lidar_scenario.gd, which runs in a real window.
-##
-## The sensor scans what the FPV camera sees. This gate checks that three ways,
-## each independent of the others: the sensor's pose and field ARE the camera's
-## (read off the Camera3D itself, not off the rig's exports); every point it
-## returns lies inside the camera's view cone, at the default tilt and at a
-## steep one; and what it sees depends on where the drone is facing.
-##
-## The ground truth for "which returns are ground" and "which object a return
-## belongs to" is built here from colliders, and only here. The gate casts its
-## own grid through the camera's view and labels each hit; it first proves that
-## grid returns exactly the sensor's cloud, so the labels are the sensor's
-## points' labels. The detector never sees them: a detector reading colliders
-## would be reporting the scene graph rather than the sensor.
 
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const DetectorScript := preload("res://scripts/lidar_cluster_detector.gd")
 
-## The pose the measured figures in the plan were taken at. Fixed rather than
-## wherever the drone spawns, so the numbers below mean something across runs.
+## The pose the figures below were measured at. Fixed rather than wherever the
+## drone spawns, so the numbers mean the same across runs.
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 
 ## Drone hull radius is 0.85 m; nothing the sensor returns may be inside it.
 const HULL_CLEARANCE := 1.0
 
-## Kriter 9: the camera's cone, 128 x 48, in six frames.
+## The camera's cone, 128 x 48, in six frames.
 const SHIPPED_COLUMNS := 128
 const SHIPPED_ROWS := 48
 const SHIPPED_SCAN_FRAMES := 6
 
-## A tilt far enough from the default that the two cones barely overlap: at
-## -12 the 95-degree field spans +35.5 to -59.5 degrees, at -60 it spans -12.5
-## to -107.5. A sensor that did not follow the camera would put most of its
-## points outside the tilted cone.
 const TILTED_PITCH := -60.0
 
-## Slack on the cone boundary, in tangent units (about 0.06 degrees at the
-## centre). The outermost rays sit half a cell inside the boundary, so a point
-## outside by more than this was not cast through the camera's view.
 const CONE_SLACK := 0.001
 
-## The headings the plan's per-heading figures were measured at.
+## The headings the per-heading figures were measured at.
 const HEADINGS: Array[float] = [0.0, 90.0, 180.0, 270.0]
 
-## Opposite headings cannot share most of what they see: the cone is 125.5
-## degrees wide, so the cones at 0 and 180 do not overlap at all. Anything both
-## see is something wide enough to reach into both. A 360-degree scanner sees
-## the same set from every heading, which is a share of 1.0.
 const MAX_SHARED_OPPOSITE := 0.5
 
-## Kriter 10.
+## Percent of ground points that must be removed as ground.
 const GROUND_RECALL_TARGET := 95.0
-## Kriter 13: real objects' points removed as ground, at most this share.
+## Percent of real objects' points removed as ground, at most.
 const MAX_FALSE_GROUND_REMOVAL := 2.0
 
-## Kriter 14: of the rows the panel shows, at least this many are distinct
-## objects - or every row, when it shows fewer.
+## Of the rows the panel shows, at least this many are distinct objects, or
+## every row when it shows fewer.
 const MIN_DISTINCT_ROWS := 7
 
-## Kriter 15: a car standing clear of other bodies gets a cluster at least this
+## A car standing clear of other bodies gets a cluster at least this
 ## pure, at each of these distances.
 const MIN_CAR_PURITY := 0.8
 const CAR_DISTANCES: Array[float] = [10.0, 15.0, 20.0, 30.0]
-## Height above the car the drone looks from, as in the measurement (record 31).
+## Height above the car the drone looks from.
 const CAR_VIEW_HEIGHT := 6.0
 
-## How far the sensor's cloud may sit from the gate's own grid. The drone is
+## How far the sensor's cloud may sit from this test's own grid. The drone is
 ## parked with no gravity and no velocity, so the two casts are the same rays.
 const SAME_RAY_TOLERANCE := 0.001
 
 const SHIPPED_HOLD_THRESHOLD := 0.25
-## Lowered for the hold case only. Headless frames run far faster than real
-## time, so a wall-clock threshold of 0.25 s is unreachable in a few frames.
-## The shipped value is asserted separately, or this gate would be measuring
-## the figure it eased for itself.
 const TEST_HOLD_THRESHOLD := 0.01
 
 var _failures: Array[String] = []
@@ -123,11 +83,6 @@ func _initialize() -> void:
 	_finish()
 
 
-## The sensor's pose and field are the camera's, read off the Camera3D.
-##
-## Not off the rig's exports alone: the camera is what the player sees, and a
-## rig that exported 95 degrees while its camera drew something else would let
-## a check against the exports pass over a sensor scanning the wrong cone.
 func _the_sensor_scans_from_the_cameras_view(main: Node) -> void:
 	var drone := main.get_node("Drone") as Node3D
 	var sensor := drone.get_node_or_null("LidarSensor")
@@ -145,9 +100,6 @@ func _the_sensor_scans_from_the_cameras_view(main: Node) -> void:
 		"fpv_rig_path = %s" % str(sensor.fpv_rig_path))
 
 	await _settled_sensor(main)
-	# The camera is posed in the rig's _process. process_frame fires BEFORE the
-	# nodes' _process, so the first await resumes ahead of the rig and the camera
-	# still holds its previous pose; the second resumes after it has run.
 	await process_frame
 	await process_frame
 	var view: Transform3D = sensor.call("get_view_transform")
@@ -174,7 +126,7 @@ func _the_sensor_scans_from_the_cameras_view(main: Node) -> void:
 		])
 
 
-## Kriter 9: one scan is the whole cone once, 128 x 48, in six frames.
+## One scan is the whole cone once, 128 x 48, in six frames.
 func _one_scan_covers_the_cone_once(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	_check("the_shipped_grid_is_128_by_48",
@@ -202,11 +154,6 @@ func _one_scan_covers_the_cone_once(main: Node) -> void:
 		"%d points" % captured[0].size())
 
 
-## The sensor's cloud is the gate's own grid through the camera, point for point.
-##
-## This is what makes every label below the sensor's own: the gate's grid is
-## built from the camera's pose and the camera's field, and returns the same
-## points in the same order.
 func _the_cloud_is_exactly_the_cameras_grid(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var captured := await _one_scan(sensor, 60)
@@ -219,12 +166,6 @@ func _the_cloud_is_exactly_the_cameras_grid(main: Node) -> void:
 		_difference(captured[0], truth["points"]))
 
 
-## Kriter 11, first half: every returned point lies inside the camera's cone,
-## at the default tilt and at a steep one.
-##
-## The steep tilt is what proves the sensor FOLLOWS the camera rather than
-## having been built facing the default direction: the two cones barely
-## overlap, so most of a scan that ignored the tilt would land outside.
 func _every_point_is_inside_the_cameras_cone(main: Node) -> void:
 	var rig := main.get_node("Drone/VisualPivot/FpvRig")
 	var pitch_was := float(rig.fpv_pitch_degrees)
@@ -260,10 +201,6 @@ func _every_point_is_inside_the_cameras_cone(main: Node) -> void:
 	await physics_frame
 
 
-## Kriter 11, second half: what the sensor sees depends on where it faces.
-##
-## Objects are counted by collider identity from the gate's own labelled grid,
-## which is first proven equal to the sensor's cloud at every heading.
 func _what_is_seen_depends_on_the_heading(main: Node) -> void:
 	var seen: Array[Dictionary] = []
 	var counts: Array[String] = []
@@ -293,17 +230,11 @@ func _what_is_seen_depends_on_the_heading(main: Node) -> void:
 	_check("opposite_headings_see_different_things",
 		ahead_behind < MAX_SHARED_OPPOSITE and left_right < MAX_SHARED_OPPOSITE,
 		"shared 0/180 %.2f, 90/270 %.2f | %s" % [ahead_behind, left_right, str(counts)])
-	# Kriter 8 at every heading, not only the one the plan was first measured at.
+	# Three clusters at every heading, not only the first one.
 	_check("every_heading_finds_three_clusters", fewest_clusters >= 3,
 		"fewest %d" % fewest_clusters)
 
 
-## Nothing the sensor returns is on or inside its own hull.
-##
-## This alone does not prove the hull is excluded: the lens sits INSIDE the
-## hull collider (0.52 m forward of its centre, radius 0.85 m), and a ray that
-## starts inside a shape passes out of it by default, so from the lens the
-## hull is never hit either way. The next check puts the hull in the way.
 func _the_sensor_never_returns_its_own_hull(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var captured := await _one_scan(sensor, 60)
@@ -325,12 +256,6 @@ func _the_sensor_never_returns_its_own_hull(main: Node) -> void:
 		"%d points within %.1f m, nearest %.2f m" % [inside, HULL_CLEARANCE, nearest])
 
 
-## Korunan 2: the hull is excluded, measured where it is actually in the way.
-##
-## The lens is raised above the body and pointed straight down - the pose of
-## the very first probe, which returned "Drone @ 23.2m" and nothing else before
-## the exclusion existed. The gate's own unexcluded ray proves the hull is in
-## the path; the sensor must then see past it.
 func _the_hull_is_excluded_when_it_is_in_the_way(main: Node) -> void:
 	var drone := main.get_node("Drone") as CharacterBody3D
 	var rig := drone.get_node("VisualPivot/FpvRig") as Node3D
@@ -363,13 +288,6 @@ func _the_hull_is_excluded_when_it_is_in_the_way(main: Node) -> void:
 	await _settled_sensor(main)
 
 
-## A cloud that arrives while a detection runs waits; a newer one replaces it,
-## and the newest is the one detected last - so the boxes left on screen are
-## the last scan's (review finding R2-04: this path ran in no gate).
-##
-## Driven through the sensor's own signal, three clouds in one frame: the first
-## starts a detection, the second waits, the third replaces the second. Within
-## one frame the first cannot have been collected, so this is deterministic.
 func _a_waiting_cloud_is_replaced_by_a_newer_one(main: Node) -> void:
 	var overlay := main.get_node("LidarOverlay")
 	var sensor := await _settled_sensor(main)
@@ -405,9 +323,6 @@ func _a_waiting_cloud_is_replaced_by_a_newer_one(main: Node) -> void:
 		])
 
 
-## A hold ends when the key comes up, even if this node never sees the
-## release: delivered while the settings menu was open, or lost altogether
-## (review finding R2-02 - continuous scanning stayed on for good).
 func _a_hold_ends_even_when_its_release_is_lost(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var input_node := main.get_node("HUD/LidarScanInput")
@@ -474,9 +389,6 @@ func _a_queued_request_cannot_pile_up(main: Node) -> void:
 		"MAX_PENDING_SCANS = %d" % int(sensor.MAX_PENDING_SCANS))
 
 
-## Rays go through cell centres: a one-cell grid looks straight down the view
-## axis, and the outermost rays sit half a cell inside the cone's edge rather
-## than on it.
 func _the_grid_sits_at_cell_centres(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var single := float(sensor.call("_grid_coordinate", 0, 1))
@@ -489,14 +401,6 @@ func _the_grid_sits_at_cell_centres(main: Node) -> void:
 		"first %.5f, last %.5f" % [first, last])
 
 
-## Kriter 10: the ground is found from the cloud and taken out of it, measured
-## POINT BY POINT.
-##
-## A count is not enough: removing every point would pass a count. So each
-## point's label is known (from the gate's grid, proven equal to the sensor's),
-## and the measure is which ground points went - recall - and which non-ground
-## points went with them - false removal (Kriter 13). The helipad lying on the
-## ground is checked by itself: the first band, 0.60 m, removed it as ground.
 func _the_ground_is_removed_point_by_point(main: Node) -> void:
 	await _settled_sensor(main)
 	var truth := _labelled_cone(main)
@@ -555,10 +459,6 @@ func _the_ground_is_removed_point_by_point(main: Node) -> void:
 		"%d of %d non-ground points -> %.1f%% (limit %.0f%%)" % [
 			other_removed, other_total, false_removal, MAX_FALSE_GROUND_REMOVAL,
 		])
-	# The pad's collider is 0.2 m tall, so its deck stands above the band and the
-	# lowest 0.15 m of its rim cannot be told from the ground by height. What
-	# must not happen is what 0.60 m did: the deck going as ground, and the pad
-	# vanishing from the result.
 	var clusters: Array = DetectorScript.new().detect(points, view_origin(main))
 	var owner_of := _owner_lookup(truth)
 	var pad_found := false
@@ -580,12 +480,6 @@ func _the_ground_is_removed_point_by_point(main: Node) -> void:
 		"%d distinct non-ground colliders" % (truth["objects"] as Dictionary).size())
 
 
-## Clusters are real extended things, and carry no identity.
-##
-## "Extended" is the diagonal and two positive axes, NOT every axis: the rays
-## that sample an axis-aligned building face are coplanar, so one extent is
-## legitimately zero. Measured example from the discovery run:
-## 0.0 x 13.9 x 19.2 m.
 func _clusters_are_extended_things_with_no_labels(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var captured := await _one_scan(sensor, 60)
@@ -657,11 +551,6 @@ func _a_cloud_with_no_floor_keeps_every_point() -> void:
 	await process_frame
 
 
-## One key, two meanings, driven by real input events.
-##
-## parse_input_event does not deliver immediately, so every press and release
-## is settled before anything is read; four false readings came of not doing
-## that.
 func _the_key_taps_once_and_holds_continuously(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var input_node := main.get_node_or_null("HUD/LidarScanInput")
@@ -762,7 +651,7 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 		"off main thread = %s" % str(overlay.call("get_last_detect_off_main_thread")))
 
 	# Distances are measured from the lens the rays left, not from the sensor
-	# node at the hull centre half a metre behind it (review finding LIDAR-06).
+	# node at the hull centre half a metre behind it.
 	var lens: Vector3 = sensor.call("get_last_scan_origin")
 	var hull: Vector3 = (sensor as Node3D).global_transform.origin
 	var misplaced := 0
@@ -800,14 +689,6 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 	_check("no_row_names_an_object", named.is_empty(), "rows naming things: %s" % str(named))
 
 
-## Kriter 14: the panel lists the nearest object first, and its rows are
-## distinct objects - measured against which object each row's points came
-## from, at the four reference headings.
-##
-## Ownership is by MEMBERSHIP: the object most of a cluster's own points belong
-## to. A box-containment test was tried first and misread the scene - neighbour
-## boxes overlap, and a car seen side-on is a thin slice whose box does not
-## contain its own centre (record 30).
 func _the_panel_lists_distinct_objects_nearest_first(main: Node) -> void:
 	var overlay := main.get_node("LidarOverlay")
 	var panel := main.get_node("HUD/LidarPanel")
@@ -857,15 +738,6 @@ func _the_panel_lists_distinct_objects_nearest_first(main: Node) -> void:
 		str(summary))
 
 
-## Kriter 15: a car standing clear of every other body gets a cluster of its
-## own at 10, 15, 20 and 30 m, at least 80% pure by membership.
-##
-## "Clear" is decided from geometry, not from a list of names: a car whose
-## bounding box is separated from every other body's by at least two voxel
-## edges along some axis. Two points can only be voxel neighbours if they are
-## less than two edges apart on EVERY axis, so a gap that wide cannot be
-## bridged directly. A car closer than that to a wall may merge with it - the
-## known limit of distance-based clustering - and is recorded, not failed.
 func _a_car_standing_clear_gets_its_own_cluster(main: Node) -> void:
 	var drone := main.get_node("Drone") as Node3D
 	var edge: float = DetectorScript.new().cluster_voxel_metres
@@ -958,9 +830,6 @@ func _a_car_standing_clear_gets_its_own_cluster(main: Node) -> void:
 # --- helpers
 
 
-## The sensor, parked at the pose the plan's figures were measured at, facing
-## the given heading. The drone has no gravity and is given no velocity, so it
-## stays exactly here for the whole scan.
 func _settled_sensor(main: Node, heading_degrees: float = 0.0) -> Node:
 	var drone := main.get_node("Drone") as Node3D
 	drone.global_position = PROBE_POSITION
@@ -971,12 +840,6 @@ func _settled_sensor(main: Node, heading_degrees: float = 0.0) -> Node:
 	return drone.get_node("LidarSensor")
 
 
-## One scan, captured by appending to an array.
-##
-## An array, not a variable: a lambda captures a local BY VALUE, so assigning
-## the cloud to an outer variable inside the handler leaves that variable empty
-## and the wait spins out. That cost a run that printed PASS over an empty
-## cloud before this gate existed.
 func _one_scan(sensor: Node, budget_frames: int) -> Array[PackedVector3Array]:
 	var captured: Array[PackedVector3Array] = []
 	var handler := func(points: PackedVector3Array) -> void: captured.append(points)
@@ -1009,13 +872,6 @@ func _tap() -> void:
 	await _settle_input()
 
 
-## The gate's own grid through the camera's view, with every hit labelled.
-##
-## Built from the CAMERA - its pose, its vertical field and its viewport's
-## aspect - and from the sensor's grid size, which is the sensor's spec. Labels
-## come from colliders, which is legitimate HERE and nowhere else: a gate needs
-## an answer to measure the detector against, and the detector itself is never
-## given one.
 func _labelled_cone(main: Node) -> Dictionary:
 	var drone := main.get_node("Drone") as Node3D
 	var sensor := drone.get_node("LidarSensor")
@@ -1124,13 +980,6 @@ func view_origin(main: Node) -> Vector3:
 	return (rig.call("get_view_transform") as Transform3D).origin
 
 
-## Point -> owning collider id, from the gate's labelled grid.
-##
-## Keyed by the SENSOR's points when a cloud is given, matched by index. The
-## two casts are the same rays in the same order, but not bit-identical - they
-## differ by up to about 2e-5 m - so looking a sensor point up by the gate's
-## coordinates would silently lose its owner. Callers prove the two clouds
-## correspond (_same_points) before relying on this.
 func _owner_lookup(truth: Dictionary, cloud: PackedVector3Array = PackedVector3Array()) -> Dictionary:
 	var points: PackedVector3Array = truth["points"]
 	var owners: Array[int] = truth["owners"]

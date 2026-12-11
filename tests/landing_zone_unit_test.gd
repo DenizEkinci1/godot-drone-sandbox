@@ -1,21 +1,15 @@
 extends SceneTree
-##
-## Faz 2 — landing-zone safety check, headless.
+## Landing-zone rule, the landing's own LiDAR scan and the autopilot's
+## response to an obstacle.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/landing_zone_unit_test.gd
-##
-## Raycasts and the autopilot's state machine run without a rendering device,
-## so the zone rule, the landing's own scanning and the autopilot's response
-## are all measured here deterministically, against the real scene. What needs
-## a window - real landings flown to touchdown and the frame cost - belongs to
-## tests/landing_zone_scenario.gd.
 
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const SettingsStoreScript := preload("res://scripts/settings_store.gd")
 const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 const ClientScript := preload("res://scripts/helipad_detection_client.gd")
 
-## The pose the plan's discovery measured from.
+## The pose the probe measurements are taken from.
 const PROBE_POSITION := Vector3(20.0, 18.0, 20.0)
 
 ## Lowered for the hold case only; the shipped 0.25 s is unreachable in a few
@@ -26,9 +20,6 @@ const TEST_HOLD_THRESHOLD := 0.01
 ## so three complete ones are owed whatever the phase it starts at.
 const LANDING_WINDOW_FRAMES := 60
 
-## The four pads and the car-sized box the plan's discovery measured with.
-## The camera angle every landing here starts from: the existing landing
-## gates' approach angle.
 const APPROACH_PITCH := -32.0
 const PADS: Array[String] = ["Helipad", "HelipadRoofLow", "HelipadRoofMid", "HelipadRoofHigh"]
 const CAR_SIZE := Vector3(1.8, 1.5, 4.2)
@@ -69,10 +60,6 @@ func _initialize() -> void:
 	_finish()
 
 
-## Kriter 12: the scene a test loads reads the tests' own settings file, never
-## the player's, and that file is reset on every load. A player who picked a
-## 640x360 feed once failed a check written for the default 320x180 one (Faz 2,
-## record 105).
 func _the_scene_is_loaded_without_the_players_settings(main: Node) -> void:
 	var stores := ShippedScene.settings_stores(main)
 	var redirected := stores.size() == 1
@@ -92,7 +79,8 @@ func _the_scene_is_loaded_without_the_players_settings(main: Node) -> void:
 			str(stores[0].call("get_detection_interval")) if not stores.is_empty() else "-",
 		])
 	# What one test saves must not reach the next: seed the tests' file with a
-	# non-default feed, load again, and the file is gone before anything reads it.
+	# non-default feed, load again, and the file must be gone before anything
+	# reads it.
 	var file := ConfigFile.new()
 	file.set_value("fpv", "resolution", Vector2i(640, 360))
 	file.save(ShippedScene.SETTINGS_PATH)
@@ -104,8 +92,8 @@ func _the_scene_is_loaded_without_the_players_settings(main: Node) -> void:
 		"seeded %s, gone after the next load %s" % [str(seeded), str(reset)])
 
 
-## Kriter 7, first half: the landing's request alone keeps the sensor scanning,
-## and withdrawing it stops scanning with at most the scan in flight finishing.
+## The landing's request alone keeps the sensor scanning, and withdrawing it
+## stops scanning once the scan in flight finishes.
 func _the_landing_scans_on_its_own(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var before := int(sensor.call("get_completed_scans"))
@@ -129,7 +117,7 @@ func _the_landing_scans_on_its_own(main: Node) -> void:
 		])
 
 
-## Kriter 7: releasing the scan key during a landing leaves the landing's own
+## Releasing the scan key during a landing leaves the landing's own
 ## scanning running. With one shared flag, the release would have stopped it.
 func _a_released_key_does_not_stop_the_landing_scan(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
@@ -158,7 +146,7 @@ func _a_released_key_does_not_stop_the_landing_scan(main: Node) -> void:
 	await _drain(sensor)
 
 
-## Kriter 7: the landing ending leaves a scan the player is holding running.
+## The landing ending leaves a scan the player is holding running.
 func _a_finished_landing_does_not_stop_a_held_key(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	var input_node := main.get_node("HUD/LidarScanInput")
@@ -187,10 +175,6 @@ func _a_finished_landing_does_not_stop_a_held_key(main: Node) -> void:
 		"scanning = %s" % str(sensor.call("is_scanning")))
 
 
-## Kriter 9: a landing's scan is spread over twelve frames (5 Hz), so its
-## worst frame fits the budget looking straight down near the ground (records
-## 118-122); the key's own scan stays at six (10 Hz); with both, the landing's
-## twelve. Each case is judged on a whole scan begun under it.
 func _a_landing_scan_is_spread_over_twelve_frames(main: Node) -> void:
 	var sensor := await _settled_sensor(main)
 	_check("the_shipped_landing_scan_is_twelve_frames_and_the_keys_six",
@@ -223,7 +207,7 @@ func _a_landing_scan_is_spread_over_twelve_frames(main: Node) -> void:
 	await _drain(sensor)
 
 
-## Kriter 5: the zone rule at each of its edges, on exact clouds. A deck of
+## The zone rule at each of its edges, on exact clouds. A deck of
 ## points every metre out to 6 m at y = 0.2, plus a probe of n points.
 func _the_zone_rule_holds_at_its_boundaries(main: Node) -> void:
 	var monitor := main.get_node("LandingZoneMonitor")
@@ -252,7 +236,7 @@ func _the_zone_rule_holds_at_its_boundaries(main: Node) -> void:
 	await process_frame
 
 
-## Kriter 11: the deck comes from the cloud, not from the target's height.
+## The deck comes from the cloud, not from the target's height.
 func _the_deck_is_measured_from_the_cloud(main: Node) -> void:
 	var monitor := main.get_node("LandingZoneMonitor")
 	var deck := Vector3(0.0, 0.2, 0.0)
@@ -275,9 +259,6 @@ func _the_deck_is_measured_from_the_cloud(main: Node) -> void:
 	_check("the_street_below_a_roof_pad_is_not_the_deck",
 		is_equal_approx(float(street["deck"]), 12.2) and not bool(street["obstructed"]),
 		"deck %.2f, obstructed %s" % [float(street["deck"]), str(street["obstructed"])])
-	# The target off the pad's centre by what real flights measured (1.73 m),
-	# with the ground 0.2 m below the deck from the pad's 7 m edge outwards: the
-	# deck is still the pad's own.
 	var off_centre := _deck(deck, 7.0)
 	for x in range(-9, 10):
 		for z in range(-9, 10):
@@ -305,8 +286,8 @@ func _the_deck_is_measured_from_the_cloud(main: Node) -> void:
 	await process_frame
 
 
-## Kriter 3, 10, 11 against the real scene: the sensor's own scan of each pad,
-## empty and with the car-sized box, judged by the monitor's rule.
+## The real scene: the sensor's own scan of each pad, empty and with the
+## car-sized box, judged by the monitor's rule.
 func _real_scans_of_the_four_pads(main: Node) -> void:
 	var monitor := main.get_node("LandingZoneMonitor")
 	var drone := main.get_node("Drone") as CharacterBody3D
@@ -359,9 +340,6 @@ func _the_monitor_judges_only_during_a_landing(main: Node) -> void:
 			str(autopilot.call("is_running")), int(monitor.call("get_verdict_count")) - before])
 
 
-## Kriter 7: the LiDAR scans because a landing started, and stops because it
-## ended - by the player's cancel or by an abort alike - with at most the scan
-## in flight finishing.
 func _the_landing_switches_its_own_scan(main: Node) -> void:
 	var autopilot := main.get_node("AutoLandingController")
 	var monitor := main.get_node("LandingZoneMonitor")
@@ -394,8 +372,8 @@ func _the_landing_switches_its_own_scan(main: Node) -> void:
 	rig.set("fpv_pitch_degrees", -12.0)
 
 
-## Karar B: a report stops a running landing as "Obstacle on the pad", and nothing
-## else; a report with no landing running changes nothing.
+## A report stops a running landing as "Obstacle on the pad", and nothing else;
+## a report with no landing running changes nothing.
 func _a_report_stops_only_a_running_landing(main: Node) -> void:
 	var autopilot := main.get_node("AutoLandingController")
 	var drone := main.get_node("Drone") as CharacterBody3D
@@ -423,12 +401,6 @@ func _a_report_stops_only_a_running_landing(main: Node) -> void:
 	autopilot.call("reset")
 
 
-## Kriter 2, 3, 4 and 10 in the shipped scene, flown to the end by the real
-## autopilot with the real LiDAR and monitor: only the detections are fed by
-## hand, from the pad's own projection in the camera, because the detector is a
-## separate service that finds a pad only from nearly overhead.
-## landing_zone_scenario.gd flies the same landings at all four pads in a real
-## window, still fed from the projection, and adds the frame budget.
 func _real_landings_with_and_without_a_car(main: Node) -> void:
 	for pad_name in ["Helipad", "HelipadRoofHigh"]:
 		var clear := await _fly(main, pad_name, "none")
@@ -473,11 +445,6 @@ func _real_landings_with_and_without_a_car(main: Node) -> void:
 		])
 
 
-## One landing at pad_name, flown until it ends. car is "none", "before" (on
-## the deck OFFSET from the centre before the landing starts), "during_descent"
-## (put there a second into the descent), "cancel_in_descent" (no car; the
-## player cancels a second into the descent) or "o_key" (the player's trial
-## obstacle, put down and taken off with the O key).
 func _fly(main: Node, pad_name: String, car: String) -> Dictionary:
 	var autopilot := main.get_node("AutoLandingController")
 	var monitor := main.get_node("LandingZoneMonitor")
@@ -576,9 +543,6 @@ func _start_landing(main: Node, pad: Node3D) -> bool:
 	return bool(autopilot.call("select", 1))
 
 
-## Reports pad as detection 1, with the box its rim makes in the camera now -
-## what the detector would draw. Nothing is reported while the rim is out of
-## frame, as the detector would report nothing.
 func _report_pad(autopilot: Node, rig: Node3D, pad: Node3D) -> void:
 	var camera := rig.get_node("FpvViewport/FpvCamera") as Camera3D
 	var viewport := rig.get_node("FpvViewport") as SubViewport
@@ -599,7 +563,7 @@ func _report_pad(autopilot: Node, rig: Node3D, pad: Node3D) -> void:
 	autopilot.call("report_detections", [ClientScript.TrackedDetection.new(box, 0.9, 1, 1)])
 
 
-## Kriter 6: O puts a car-sized box on the main helipad, 3.5 m from its centre
+## O puts a car-sized box on the main helipad, 3.5 m from its centre
 ## and standing on its deck, solid to the LiDAR's rays; O again takes it off.
 func _the_o_key_puts_the_obstacle_on_the_main_pad(main: Node) -> void:
 	var trial := main.get_node("TestObstacle")
@@ -632,7 +596,7 @@ func _the_o_key_puts_the_obstacle_on_the_main_pad(main: Node) -> void:
 		"placed after the second press: %s" % str(trial.call("is_placed")))
 
 
-## Kriter 6: while the settings menu is open, O is the menu's.
+## While the settings menu is open, O belongs to the menu.
 func _the_open_menu_keeps_the_o_key(main: Node) -> void:
 	var trial := main.get_node("TestObstacle")
 	var menu := main.get_node("HUD/SettingsMenu")
@@ -650,8 +614,8 @@ func _the_open_menu_keeps_the_o_key(main: Node) -> void:
 			str(placed_in_menu), str(placed_after)])
 
 
-## Kriter 6 and 10 together: the obstacle the player puts down with O is one
-## the landing check sees - a landing at the main pad stops before its descent.
+## The obstacle the player puts down with O is one the landing check sees: a
+## landing at the main pad stops before its descent.
 func _the_o_key_obstacle_stops_a_landing(main: Node) -> void:
 	var flight := await _fly(main, "Helipad", "o_key")
 	_check("the_o_key_obstacle_stops_a_landing_before_the_descent",

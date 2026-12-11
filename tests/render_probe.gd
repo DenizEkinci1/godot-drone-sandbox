@@ -1,16 +1,9 @@
 extends SceneTree
-##
-## E2E4 - rendered frame proof.
-##
-## Runs the real project in a window through the normal renderer, captures a
-## chase frame and a top-down helipad frame, and verifies the helipad marking by
-## sampling pixels at projected world coordinates rather than by eye. Writes
-## test-output/E2E4.json plus both PNG files.
+## Renders a chase frame and a top-down helipad frame and checks the helipad
+## marking by sampling pixels. Needs a window. Writes a JSON report and PNGs
+## to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/render_probe.gd
-##
-## This one deliberately does not use --headless: a headless run has no
-## rendering device, so it could not prove that anything is drawn at all.
 
 const DroneScript := preload("res://scripts/drone_controller.gd")
 const ShippedScene := preload("res://tests/shipped_scene.gd")
@@ -20,14 +13,6 @@ const DEFAULT_SCENARIO_ID := "E2E4"
 const DEFAULT_RESULT_LABEL := "RENDER"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/render_probe.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Every gate a borrowing contract runs carries this pair, under one rule: a gate
-## run under a borrowing contract writes under that contract's namespace. The
-## default is left exactly as it was, so the owning contract's own flagless
-## reproduction command is untouched. Review pass 12 found this gate among four
-## that still wrote their owners' sealed artifacts while only two had been given
-## the flag - a site-level fix mistaken for a class-level one.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -36,8 +21,7 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record. A run told to write somewhere else is
-## not the owning contract's scenario and must not claim to be it.
+## Scenario id for the report. A run with a custom report name uses its own.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -48,9 +32,6 @@ func _requested_scenario_id() -> String:
 	return DEFAULT_SCENARIO_ID
 
 
-## The invocation that produced this artifact, flags and all. Recording the bare
-## command would have a redirected run claim to be the flagless one, whose
-## artifact is somebody else's proof.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -62,15 +43,14 @@ func _evidence_path() -> String:
 	return "res://test-output/%s" % _requested_evidence_name()
 
 
-## The result line's prefix: unchanged for the flagless run, so the owning
-## contract's logs read as they always did.
+## Prefix of the result line. A run with a custom report name uses its id.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return DEFAULT_RESULT_LABEL
 	return _requested_scenario_id()
 
-## Both PNGs follow the artifact name, so a redirected run leaves the sealed
-## E2E4-chase.png and E2E4-helipad.png alone too.
+## Screenshots are named after the report, so a run with a custom report name
+## doesn't overwrite the default ones.
 func _chase_image() -> String:
 	return "%s-chase.png" % _requested_evidence_name().get_basename()
 
@@ -79,9 +59,6 @@ func _helipad_image() -> String:
 	return "%s-helipad.png" % _requested_evidence_name().get_basename()
 
 
-## Points on the helipad, with the colour each one must show. The radii follow
-## the disc stack in scenes/helipad.tscn: H marking, red centre (< 4.8), white
-## ring (4.8 - 5.6), red ring (5.6 - 6.4), white rim (6.4 - 7.0), then grass.
 const SAMPLES: Array = [
 	{"name": "h_marking", "point": Vector3(0.0, 0.21, 0.0), "expect": "white"},
 	{"name": "red_centre", "point": Vector3(3.6, 0.19, 0.0), "expect": "red"},
@@ -103,7 +80,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var main := ShippedScene.instantiate(str(ProjectSettings.get_setting("application/run/main_scene")))
 	root.add_child(main)
-	# The session script captures the cursor for play; a probe must give it back.
+	# The session script captures the cursor for play; give it back.
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 	var drone := get_first_node_in_group("drone") as DroneScript
@@ -146,12 +123,6 @@ func _run() -> void:
 	top_camera.transform = Transform3D(Basis(Vector3(1, 0, 0), deg_to_rad(-90.0)), Vector3(0.0, 20.0, 0.0))
 	root.add_child(top_camera)
 	top_camera.current = true
-	# The HUD is hidden for this capture. These samples are the 3D marker's own
-	# pixels, read out of a full-screen grab by projecting world points into it,
-	# and the HUD draws over that screen: the enlarged detection history panel
-	# covers (776,298)-(1260,488), which is exactly where the red ring and the
-	# white rim project to. Reading the panel's background and calling it a
-	# marker fault would be measuring the wrong thing.
 	var hud := main.get_node_or_null("HUD") as CanvasLayer
 	var hud_was_visible := hud != null and hud.visible
 	if hud != null:
@@ -197,7 +168,7 @@ func _capture() -> Image:
 func _save(image: Image, filename: String) -> void:
 	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join(filename)
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
-	# A failed write must fail the gate: a green render result pointing at a
+	# A failed write must fail the probe: a green render result pointing at a
 	# missing or stale PNG would be worse than no proof at all.
 	var error := image.save_png(absolute)
 	if error != OK or not FileAccess.file_exists(absolute):

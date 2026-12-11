@@ -1,41 +1,15 @@
 extends SceneTree
-##
-## E2E3 - FPV rendered-frame, PNG and frame-cost probe.
-##
-## Runs the real project in a window, because everything below needs a drawn
-## frame: a SubViewport has no image without a rendering device, and a frame-time
-## budget measured on a dummy renderer would mean nothing.
+## Real FPV frames: the panel picture, PNG capture and frame cost. Needs a
+## window. Writes a JSON report and PNGs to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd
-##
-## Writes test-output/E2E3.json plus E2E3-fpv-panel.png and
-## E2E3-main-view.png. A caller borrowing this gate as a regression check passes
-## `-- --evidence-name <name>.json` so it writes under its own name instead of
-## replacing the verdict sealed at the default one.
-##
-## The PNG assertions are byte-level and come from the W3C specification: a
-## datastream begins with the eight-byte signature, IHDR is its first chunk and
-## IEND its last. "Produces a valid PNG buffer" is therefore checked, not
-## claimed.
 
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const PNG_SIGNATURE: Array[int] = [137, 80, 78, 71, 13, 10, 26, 10]
 const EVIDENCE_DIR := "res://test-output"
-## Default artifact name. The godot-drone-fpv contract binds
-## test-output/E2E3.json and reproduces it with this script's plain
-## command, so the default has to stay exactly that. This gate is also a member
-## of another contract's FG5, and a borrowed run that wrote here would replace
-## that contract's sealed verdict with its own - which is worse than a name
-## collision, because this is the member that fails intermittently, so the
-## replacement can be a FAIL standing where a PASS was sealed.
 const DEFAULT_EVIDENCE_NAME := "E2E3.json"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/fpv_render_probe.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Mirrors tests/helipad_detection_scenario.gd and the two Python scenarios, for
-## the same reason: a gate borrowing this script as a regression check must not
-## clobber the proof a sealed contract is bound to.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -44,11 +18,6 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record.
-##
-## Defaults to E2E3, which is what the godot-drone-fpv contract binds. A run
-## told to write somewhere else is not that scenario and must not claim to be
-## it, or its artifact would credit its result to another contract's proof.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -59,7 +28,7 @@ func _requested_scenario_id() -> String:
 	return "E2E3"
 
 
-## The invocation that produced this artifact, flags and all.
+## The command that produced this report, flags included.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -67,13 +36,6 @@ func _actual_command() -> String:
 	return "%s -- %s" % [SCENARIO_COMMAND, " ".join(args)]
 
 
-## The result line's prefix.
-##
-## The flagless run keeps printing RENDER_FPV_RESULT, which is what the
-## godot-drone-fpv contract and every reader of its logs expect. A redirected
-## run announces the scenario it actually is, so its result cannot be read as
-## that contract's proof line - the convention tests/helipad_detection_scenario.gd
-## already follows.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return "RENDER_FPV"
@@ -84,15 +46,15 @@ func _evidence_path() -> String:
 	return "%s/%s" % [EVIDENCE_DIR, _requested_evidence_name()]
 
 
-## Both PNGs follow the artifact name, so a redirected run leaves the sealed
-## E2E3-fpv-panel.png and E2E3-main-view.png alone too.
+## Screenshots are named after the report, so a run with a custom report name
+## doesn't overwrite the default ones.
 func _screenshot_path(suffix: String) -> String:
 	return "%s/%s-%s.png" % [
 		EVIDENCE_DIR, _requested_evidence_name().get_basename(), suffix
 	]
 
 
-## Frame-time budget the contract binds "no visible FPS loss" to.
+## Frame-time budget for "no visible FPS loss".
 const MAX_FRAME_TIME_RATIO := 1.10
 const MIN_SUSTAINED_FPS := 55.0
 const MEASURE_SECONDS := 4.0
@@ -103,11 +65,6 @@ const MAX_ADDED_LATE_FRAMES_PER_SECOND := 0.5
 ## Frames of capturing to sample for retained memory, and the ceiling it must
 ## stay under. Unreaped worker tasks grew this by ten megabytes over 900 frames.
 const MEMORY_SAMPLE_FRAMES := 600
-## Growth beyond what the ring legitimately holds must be bounded by something
-## that scales the way the noise does. Two terms: one readback's worth of slack,
-## because that is the unit a leak retains and heap churn tracks it, and a small
-## per-buffered-frame allowance for array overhead and capacity slack. A flat
-## constant failed on clean code at the documented maximum of 64 frames.
 const UNACCOUNTED_READBACK_MULTIPLE := 2.0
 const UNACCOUNTED_BYTES_PER_BUFFERED_FRAME := 8_192
 ## The ordering check drives a larger frame so the encode outlives the gap.
@@ -191,10 +148,6 @@ func _run() -> void:
 	quit(1 if _failures.size() > 0 else 0)
 
 
-## The decisive independence test: capture the screen without the panel, then
-## with it, and require the panel region to match the onboard feed rather than
-## the main view it covers. The effect is switched off for this comparison so
-## the scanlines do not muddy the pixel distance; the effect has its own check.
 func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	rig: Node3D, viewport: SubViewport, panel: Control
 ) -> void:
@@ -210,21 +163,9 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	var screen_with_panel: Image = await _grab_screen()
 	var feed: Image = viewport.get_texture().get_image()
 
-	# Every comparison below is pixel-for-pixel, which only means anything while
-	# the panel draws the feed at its own size. The shipped configuration does
-	# NOT have them equal - the panel is 480x270 on screen while the feed
-	# renders at 320x180, which is what a resolution setting separate from a
-	# panel size means - so this block matches them for its own duration and
-	# puts both back afterwards. Measuring the shipped mismatch instead would
-	# mean comparing a scaled image against an unscaled one and calling the
-	# resampling error a rendering fault.
 	var feed_was: Vector2i = rig.get("fpv_resolution")
 	var panel_was: Vector2i = panel.get("panel_size")
 	rig.set("fpv_resolution", panel_was)
-	# Re-taken with the panel HIDDEN, as the first pair was. Grabbing the
-	# "without panel" frame while it was still on screen made the main view and
-	# the feed compare identical, which read as the two cameras showing the same
-	# thing rather than as the frame being the wrong frame.
 	panel.visible = false
 	await _advance(4)
 	screen_without_panel = await _grab_screen()
@@ -256,9 +197,6 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	_check("the_panel_is_not_showing_the_main_view", to_main > to_feed * 3.0,
 		"panel to main %.4f vs panel to feed %.4f" % [to_main, to_feed])
 
-	# A motionless scene cannot tell a live panel from a stale one: every frame
-	# looks the same. Fly the drone, keep an old feed frame as a control, and
-	# require the panel to match the current frame and not the old one.
 	Input.action_press("move_forward")
 	Input.action_press("move_up")
 	await _advance(6)
@@ -284,9 +222,6 @@ func _the_panel_shows_the_onboard_lens_not_the_main_view(
 	_evidence["distance_panel_to_stale_feed_moving"] = live_to_stale
 	_evidence["feed_drift_over_twenty_frames"] = feed_drift
 
-	# Differing from the main view is not the same as being the drone's view: a
-	# camera stuck at the origin would also differ. The feed must track the
-	# drone, so the drone is moved and the feed required to change with it.
 	var drone := rig.get_parent().get_parent() as Node3D
 	# From a known pose: the flight above may have left the drone high over
 	# uniform ground, where a 14 m move barely changes what the lens sees.
@@ -383,9 +318,6 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 
 	var captured: Array[PackedByteArray] = []
 	var drone := rig.get_parent().get_parent() as Node3D
-	# Start from a known pose over the helipad rather than wherever the previous
-	# check left the drone: pointed at empty sky, five captures can encode to
-	# byte-identical frames and the eviction order becomes unprovable.
 	drone.call("reset_to_spawn")
 	await _advance(4)
 	for i in range(5):
@@ -399,21 +331,11 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 	_check("buffer_never_exceeds_its_bound", rig.call("get_buffered_frame_count") == 3,
 		"buffer holds %d frames for a bound of 3" % rig.call("get_buffered_frame_count"))
 
-	# Distinctness over the BYTES, not the sizes: two different frames can encode
-	# to the same length, and "5 distinct sizes" was never the claim worth making.
+	# Compare the bytes, not the sizes: two different frames can encode to the
+	# same length.
 	var distinct := {}
 	for frame in captured:
 		distinct[Marshalls.raw_to_base64(frame)] = true
-	# ALL of them pairwise distinct, not merely "more than one". The checks below
-	# compare captures 3, 4 and 5 to the ring and captures 1 and 2 to its head, so
-	# any repeated pair among the five makes one of those comparisons vacuous.
-	# `distinct.size() > 1` was the first attempt and it does not hold: this gate's
-	# own artifact from the run that shipped it recorded
-	# distinct_captured_frames=3 with sizes [16960, 16766, 17202, 17202, 17202] -
-	# captures 3, 4 and 5 byte-identical, which are exactly the three compared -
-	# and the precondition passed anyway, so all three gated checks went green on
-	# identical bytes. The evidence was in the artifact the run produced; it was
-	# not read before the claim was written.
 	var distinguishable := distinct.size() == captured.size()
 	_check("captured_frames_are_distinguishable", distinguishable,
 		"%d of %d captures are distinct, across a drone that climbed 7.5 m and "
@@ -421,17 +343,7 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 		+ "yawed 45 degrees; the eviction order is only provable when every "
 		+ "compared frame differs")
 
-	# PRECONDITION, not decoration. Every check below compares frames to each
-	# other, so on byte-identical frames each one passes for a reason that has
-	# nothing to do with the ring: the newest three "match" because everything
-	# matches everything. A frozen feed readback used to leave this test three
-	# trivial greens and one red, with the single honest check the only thing
-	# standing between a broken readback and a false PASS. Now an unprovable
-	# precondition fails the checks that depend on it, and says why.
 	if not distinguishable:
-		# Reports the measured distinct count, not a restatement of the capture
-		# count: "5 byte-identical frames" would be a guess at the shape of the
-		# failure, and a detail string is read on the strength of being a fact.
 		var why := (
 			"unprovable: %d captures produced only %d distinct frames, so this "
 			% [captured.size(), distinct.size()]
@@ -447,11 +359,6 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 				kept_the_newest = false
 		_check("the_ring_keeps_the_three_newest_frames_in_order", kept_the_newest,
 			"buffered frames match captures 3, 4 and 5" if kept_the_newest else "buffered order does not match")
-		# Phrased as measurements, not verdicts. _check prints its detail on PASS
-		# and records it on FAIL, so "the first two captures are no longer in the
-		# ring" was a false sentence in the sealed artifact of every failing run -
-		# the mirror image of the PASS-side defect F11-06 fixed, and in the hunk
-		# that fix moved. A class swept for one phrasing is not a class swept.
 		var head: PackedByteArray = rig.call("get_buffered_frame", 0)
 		var head_index := captured.find(head)
 		_check("the_oldest_frames_were_dropped",
@@ -473,8 +380,8 @@ func _the_ring_buffer_evicts_the_oldest_frame(rig: Node3D) -> void:
 	rig.call("clear_buffer")
 
 
-## The headless gate can only check the copy contract on an empty ring, where
-## the getter early-returns. This checks it on a real encoded frame.
+## The headless test can only check copying on an empty ring, where the getter
+## returns early. This checks it on a real encoded frame.
 func _handed_out_frames_are_copies_of_real_frames(rig: Node3D) -> void:
 	rig.call("clear_buffer")
 	await _advance(2)
@@ -496,37 +403,23 @@ func _handed_out_frames_are_copies_of_real_frames(rig: Node3D) -> void:
 	rig.call("clear_buffer")
 
 
-## The ring has two producers: the cadence, whose frame is encoded on a worker
-## and lands a frame later, and capture_now(), which lands immediately. A frame
-## read back earlier must still sit earlier in the ring.
 func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubViewport) -> void:
 	var capture_was_on: bool = rig.get("capture_enabled")
 	rig.set("capture_enabled", false)
 	rig.call("clear_buffer")
 	var drone := rig.get_parent().get_parent() as Node3D
 	drone.call("reset_to_spawn")
-	# A 320x180 encode finishes within a couple of frames, so a plain drain
-	# would collect it and the wait would never be exercised. A larger frame
-	# keeps the encode in flight across the gap, which is the case the flush
-	# exists for.
 	var original_resolution: Vector2i = rig.get("fpv_resolution")
 	rig.set("fpv_resolution", Vector2i(ORDERING_FEED_SIDE, ORDERING_FEED_SIDE * 9 / 16))
 	await _advance(8)
 	var origin := drone.global_position
 
-	# The race only exists while the cadence frame is still in the queue. The
-	# rig's own _process drains it every frame, so processing is suspended for
-	# the duration: with it running, the queued frame lands before the explicit
-	# capture no matter how the code orders them, and the test proves nothing.
 	await _advance(3)
 	rig.set_process(false)
 	var first_view := viewport.get_texture().get_image()
 	rig.call("_capture_in_background")
 
 	drone.global_position = origin + Vector3(0.0, 7.0, -11.0)
-	# The lens pose is synced in _process, which is suspended here, so it is
-	# driven explicitly; otherwise the two readbacks look identical and the
-	# ordering check has nothing to tell apart.
 	rig.call("_sync_camera_pose")
 	await _advance(ORDERING_GAP_FRAMES)
 	var second_view := viewport.get_texture().get_image()
@@ -569,10 +462,6 @@ func _both_producers_keep_the_ring_in_capture_order(rig: Node3D, viewport: SubVi
 	await _advance(4)
 
 
-## Each capture hands a full RGBA readback to a worker task. A task record is
-## only released when it is waited on, so failing to reap retains every frame's
-## raw pixels: measured at roughly ten megabytes per nine hundred frames before
-## the reap was added.
 func _the_worker_path_does_not_retain_captured_images(rig: Node3D) -> void:
 	rig.call("clear_buffer")
 	rig.set("capture_enabled", false)
@@ -583,9 +472,6 @@ func _the_worker_path_does_not_retain_captured_images(rig: Node3D) -> void:
 	var after := Performance.get_monitor(Performance.MEMORY_STATIC)
 	var growth := after - before
 	var ring_bytes: int = rig.call("get_buffered_byte_count")
-	# The ring is supposed to hold frames, so it is not leak. What must not grow
-	# is everything else: a retained readback is roughly 0.76x a raw RGBA frame,
-	# far larger than the encoded PNG the ring keeps.
 	var unaccounted := growth - ring_bytes
 	var feed_size: Vector2i = rig.get("fpv_resolution")
 	var readback_bytes := feed_size.x * feed_size.y * 4
@@ -605,9 +491,6 @@ func _the_worker_path_does_not_retain_captured_images(rig: Node3D) -> void:
 	rig.call("clear_buffer")
 
 
-## Render cost with and without the feed, taken through force_draw so the
-## display refresh never gates the measurement. Sampled in alternating blocks
-## and reduced to medians, because a single block drifts with GPU clocks.
 func _measure_render_cost(rig: Node3D, viewport: SubViewport, panel: Control) -> Dictionary:
 	var without_samples: Array[float] = []
 	var with_samples: Array[float] = []
@@ -635,21 +518,6 @@ func _measure_render_cost(rig: Node3D, viewport: SubViewport, panel: Control) ->
 	}
 
 
-## Measures what the feed actually costs.
-##
-## The obvious method does not work here. On macOS/Metal the main loop stays
-## pinned to the display refresh no matter what is asked of it - VSYNC_DISABLED,
-## VSYNC_MAILBOX, VSYNC_ADAPTIVE and Engine.max_fps = 0 all still deliver 60.0
-## frames a second - so a mean-frame-time ratio compares two numbers that are
-## both the monitor's, and would read ~1.00 however expensive the feed became.
-## Per-viewport GPU timings are no help either: RenderingServer reports 0.0 ms
-## on this backend.
-##
-## So three things are measured instead. The agreed budget is still asserted,
-## because it is what was approved. Alongside it, and carrying the real signal
-## under a pinned loop: late frames, which is what a player actually sees, and
-## the direct cost of one capture, which is the operation that can stall a frame
-## and the number that moves when the resolution or the cadence changes.
 func _the_feed_costs_less_than_the_agreed_budget(
 	rig: Node3D, viewport: SubViewport, panel: Control
 ) -> void:
@@ -682,10 +550,6 @@ func _the_feed_costs_less_than_the_agreed_budget(
 		print("  note: the main loop is pinned at %.2f ms; the mean ratio cannot discriminate, "
 			% frame_budget_ms + "so late frames and capture cost carry the signal")
 
-	# The mean ratio is recorded, not asserted: under a pinned loop it compares
-	# two numbers that are both the monitor's. What is asserted is the frame
-	# time the feed actually adds, measured through force_draw, which renders
-	# without presenting and so is not gated by the display refresh.
 	var render_cost := await _measure_render_cost(rig, viewport, panel)
 	var added_ms: float = render_cost["with_ms"] - render_cost["without_ms"]
 	_check("the_feed_adds_less_than_a_tenth_of_the_frame_budget",
@@ -700,7 +564,7 @@ func _the_feed_costs_less_than_the_agreed_budget(
 	_check("the_enabled_configuration_sustains_the_target_rate", fps >= MIN_SUSTAINED_FPS,
 		"%.1f fps with the feed enabled (floor %.0f)" % [fps, MIN_SUSTAINED_FPS])
 
-	# What a player actually notices is a dropped frame, and that survives vsync.
+	# A player notices dropped frames, and those survive vsync.
 	var late_added: float = with_feed["late_per_second"] - without["late_per_second"]
 	_check("the_feed_adds_no_dropped_frames",
 		late_added <= MAX_ADDED_LATE_FRAMES_PER_SECOND,
@@ -708,17 +572,8 @@ func _the_feed_costs_less_than_the_agreed_budget(
 			without["late_per_second"], with_feed["late_per_second"],
 			without["worst_ms"], with_feed["worst_ms"]])
 
-	# Two capture paths with very different costs. The cadence path is the one
-	# that runs four times a second in the shipped game and must fit in a frame;
-	# the synchronous one is what an explicit caller pays and is only recorded,
-	# because that caller asked for bytes on the spot.
 	var background_cost := await _measure_capture_cost(rig, true)
 	var synchronous_cost := await _measure_capture_cost(rig, false)
-	# Both wall times are dominated by waiting for the frame's own GPU work, so
-	# neither is added cost and neither is asserted on; they are recorded as
-	# context. What is asserted is that the cadence really does defer the
-	# encode - a frame must not appear in the ring on the same frame it was
-	# requested - because that deferral is what removed the dropped frames.
 	rig.call("clear_buffer")
 	await process_frame
 	rig.call("_capture_in_background")
@@ -768,9 +623,6 @@ func _set_feed_enabled(rig: Node3D, viewport: SubViewport, panel: Control, enabl
 	panel.visible = enabled
 
 
-## Times one capture directly, which is immune to how the loop is paced.
-## `background` times the cadence path, which only reads back on the main thread
-## and hands the encode to a worker; otherwise it times capture_now().
 func _measure_capture_cost(rig: Node3D, background: bool) -> Dictionary:
 	var samples: Array[float] = []
 	for i in range(12):
@@ -900,11 +752,6 @@ func _write_evidence() -> bool:
 		return false
 	var round_trip = JSON.parse_string(written.get_as_text())
 	written.close()
-	# Against the id this run WROTE, not the hardcoded default. Making this gate
-	# redirectable and leaving the constant here meant a redirected run wrote a
-	# correct artifact and then failed its own round-trip - which is the same
-	# "right at the named site, wrong one line over" mistake the redirect was
-	# added to fix, committed while fixing it. Caught by running it.
 	if (
 		typeof(round_trip) != TYPE_DICTIONARY
 		or round_trip.get("scenario_id") != _requested_scenario_id()

@@ -1,11 +1,6 @@
 extends SceneTree
-##
-## FG2 - flight authority unit gate.
-##
-## Instantiates the real drone scene into a live SceneTree and drives it through
-## the real InputMap actions, then asserts the boundaries the flight model
-## promises. Every assertion is written so that inverting or deleting the
-## matching line in scripts/drone_controller.gd turns it red.
+## Flight model: chase camera, movement axes, speed cap and boost, slowing
+## down, lean, look limits, reset and exported tuning.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/flight_unit_test.gd
 
@@ -75,9 +70,6 @@ func _chase_camera_sits_behind_the_drone(drone: DroneScript, camera: Camera3D) -
 		"boom reach %.3f vs export distance %.1f" % [local.length(), drone.camera_distance],
 	)
 
-	# Change the exports away from their defaults and require the boom to follow.
-	# The originals are captured rather than retyped so the defaults stay defined
-	# in exactly one place.
 	var boom := drone.get_node("CameraBoom") as SpringArm3D
 	var original_distance := drone.camera_distance
 	var original_height := drone.camera_height
@@ -206,8 +198,8 @@ func _released_controls_decay_to_exact_zero(drone: DroneScript) -> void:
 	Input.action_press("move_up")
 	await _advance(90)
 	_release_all()
-	# Let the release coast finish first: the invariant is that a *settled* drone
-	# never sinks, not that it stops in the same frame the key is released.
+	# Let the release coast finish first: a settled drone never sinks, but it
+	# doesn't have to stop in the same frame the key is released.
 	await _advance(120)
 	_check(
 		"climb_coast_finishes",

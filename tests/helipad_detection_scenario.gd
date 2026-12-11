@@ -1,39 +1,12 @@
 extends SceneTree
-##
-## E2E1 - the detection bridge against a real running Python service.
-##
-## Starts the real services/helipad-detector uvicorn process as a live OS
-## subprocess (not a mock), runs the real project in a window, positions the
-## drone so the FPV rig's onboard camera gets a genuine hit, and proves three
-## things a unit test cannot: the real service really detects the real
-## captured frame, the drawn box really lands where the pad really is, and
-## killing the service really produces "No signal" with no crash and a real
-## recovery once the service comes back.
-##
-## A note on the flight pose: the helipad-detector's circularity check (tuned
-## and proven in its own delivery against a directly-overhead fixture) needs
-## the marker's on-screen projection to stay close to circular. The FPV rig's
-## camera only ever adds a fixed -12 degree tilt on top of whatever the drone
-## body itself is doing, so a normal forward-flying approach angle - the pose
-## every other scenario in this project uses - foreshortens the disc into an
-## ellipse and the service correctly reports found=false on it (confirmed
-## empirically: several forward-tilted poses at various distances all scored
-## well under the 0.5 confidence bar). This is a property of the already-shipped
-## detector, out of this task's scope to change, so this scenario instead flies
-## the drone to hover nearly straight over the pad - a real, reachable flight
-## state, and the one that actually produces a real hit - to prove the wiring
-## this task is responsible for, rather than silently picking an angle that
-## flatters the detector or skipping the live hit proof altogether.
+## Starts the real detection service, flies the drone over the helipad and
+## checks hits, misses and the unreachable state on screen. Needs a window
+## and the service's virtualenv. Writes a JSON report to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd
 
 const ShippedScene := preload("res://tests/shipped_scene.gd")
 const EVIDENCE_DIR := "res://test-output"
-## Default artifact name. The helipad-detection-bridge contract binds
-## test-output/E2E1.json and reproduces it with this script's plain
-## command, so the default must stay exactly that. Four commands in this
-## repository write that one path; --evidence-name lets a caller running this
-## purely as a check stop overwriting somebody else's sealed proof.
 const DEFAULT_EVIDENCE_NAME := "E2E1.json"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/helipad_detection_scenario.gd"
 const SERVICE_HOST := "127.0.0.1"
@@ -46,9 +19,6 @@ const RECOVERY_WAIT_SECONDS := 3.0
 # tried) that produces a real hit: see the module docstring above.
 const DRONE_HOVER_POSITION := Vector3(0.0, 10.0, 0.0)
 const DRONE_HOVER_PITCH_DEGREES := -78.0
-## "N · PP%": the number the player presses, then the confidence. The label
-## leads with the number because with several pads in frame that is what tells
-## one box from another.
 const HIT_LABEL_PATTERN := "^(\\d+) · (\\d+)%$"
 
 var _failures: Array[String] = []
@@ -57,12 +27,6 @@ var _evidence: Dictionary = {}
 var _service_pid: int = -1
 
 
-## The artifact name this run should write, and the prefix its screenshots take.
-##
-## Read from the user arguments after `--`, mirroring what e2e_live_service.py
-## and e2e_backend_switch.py already do on the Python side and for the same
-## reason: a gate that runs this as a regression check must not clobber the
-## proof a sealed contract is bound to.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -71,11 +35,6 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record.
-##
-## Defaults to E2E1, which is what the helipad-detection-bridge contract binds.
-## A run told to write somewhere else is not that scenario and must not claim to
-## be it, or its artifact would credit its result to another contract's proof.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -86,13 +45,6 @@ func _requested_scenario_id() -> String:
 	return "E2E1"
 
 
-## The invocation that produced this artifact, flags and all.
-##
-## Recording SCENARIO_COMMAND unconditionally would have a run written under
-## --evidence-name claim to be the flagless run - and the flagless run writes
-## the sealed E2E1.json, so reproducing the recorded command would overwrite a
-## different contract's proof instead of regenerating this artifact. The same
-## rule both Python scenarios already follow.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -137,12 +89,6 @@ func _run() -> void:
 
 	var repo_root := ProjectSettings.globalize_path("res://")
 	var service_dir := repo_root.path_join("services/helipad-detector")
-	# exec on the inner command matters: without it, "bash -c 'cd x && cmd'"
-	# leaves the outer bash alive as cmd's parent, so OS.kill(pid) later would
-	# only kill that idle wrapper and orphan the real uvicorn process, which
-	# would then keep answering requests through the entire "service is down"
-	# phase below. tools/venv.sh already execs into uvicorn itself, so this
-	# exec collapses the whole chain onto one PID.
 	var launch_command := (
 		"cd %s && exec bash tools/venv.sh python -m uvicorn app.main:app --host %s --port %d --log-level warning"
 		% [service_dir.c_escape(), SERVICE_HOST, SERVICE_PORT]
@@ -181,17 +127,6 @@ func _run() -> void:
 		"VisualPivot/FpvRig/FpvViewport/FpvCamera"
 	) as Camera3D
 
-	# NOBODY ELSE'S SERVICE. Every readiness and liveness check below polls
-	# http://127.0.0.1:8000, and a service this run did not start answers them
-	# exactly as well as one it did - so a stale uvicorn on that port makes the
-	# whole scenario measure the wrong process. That is not hypothetical: a full
-	# FG5 run left one listening, and the next bridge run reported
-	# sinyal_yok_appears_after_the_service_dies failing with final_state 1 after
-	# 4.0s, because it killed its own service while the orphan kept answering.
-	# Removing the orphan turned that check green in 0.0s. Three earlier passes
-	# put port contention forward as a hypothesis and could not confirm it; this
-	# is the confirmation, so the gate now refuses to measure rather than
-	# guessing which process it is talking to.
 	var squatter := await _something_is_already_listening()
 	_check("the_service_port_is_ours_to_bind", not squatter,
 		"port %d before launch: %s" % [SERVICE_PORT, "occupied" if squatter else "free"])
@@ -216,7 +151,7 @@ func _run() -> void:
 		_finish(false, "service never became ready")
 		return
 
-	# --- Phase 1: fly to the pose that produces a real hit, and prove it.
+	# Part 1: fly to the pose that produces a real hit, and check it.
 	drone.global_position = DRONE_HOVER_POSITION
 	drone.velocity = Vector3.ZERO
 	drone.global_transform = Transform3D(
@@ -264,7 +199,7 @@ func _run() -> void:
 			% [reported_center, projected, distance],
 		)
 
-	# --- Phase 2: kill the service mid-run; prove no crash and a clear status.
+	# Part 2: kill the service mid-run; no crash and a clear status.
 	var killed := OS.kill(_service_pid) == OK
 	_check("service_subprocess_killed", killed, "pid=%d" % _service_pid)
 	_service_pid = -1
@@ -293,7 +228,7 @@ func _run() -> void:
 		"frame counter advanced from %d to %d" % [frames_before, frames_after],
 	)
 
-	# --- Phase 3: bring the service back; prove automatic recovery.
+	# Part 3: bring the service back; it recovers by itself.
 	_service_pid = OS.create_process("bash", ["-c", launch_command])
 	var recovered_ready := await _wait_for_service_ready(READY_TIMEOUT_SECONDS)
 	var recovery_state: Dictionary = {"reached": false}
@@ -311,9 +246,6 @@ func _run() -> void:
 	_finish(_failures.is_empty(), "completed all phases")
 
 
-## Saves what is actually on screen right now, matching render_probe.gd's own
-## capture pattern - genuine visual evidence the HUD state really rendered,
-## not just that the overlay's internal fields say it should have.
 func _save_screenshot(path: String) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
@@ -329,7 +261,7 @@ func _save_screenshot(path: String) -> void:
 
 
 ## Polls the overlay's private _state until it equals expected_state or the
-## timeout elapses. Returns {"reached": bool, "final_state": int, "waited_seconds": float}.
+## timeout runs out. Returns {"reached", "final_state", "waited_seconds"}.
 func _wait_for_overlay_state(overlay: Control, expected_state: int, timeout_seconds: float) -> Dictionary:
 	var started := Time.get_ticks_msec()
 	while (Time.get_ticks_msec() - started) / 1000.0 < timeout_seconds:
@@ -347,11 +279,6 @@ func _wait_for_overlay_state(overlay: Control, expected_state: int, timeout_seco
 	}
 
 
-## Is anything already answering on the service port?
-##
-## One request, not a poll loop: the question is whether a server exists right
-## now, before this run creates one. A refusal, a timeout or any non-200 all
-## mean the port is ours.
 func _something_is_already_listening() -> bool:
 	var http := HTTPRequest.new()
 	root.add_child(http)
@@ -365,9 +292,6 @@ func _something_is_already_listening() -> bool:
 
 
 func _wait_for_service_ready(timeout_seconds: float) -> bool:
-	# A connected callback's captured locals do not write back to this
-	# function's scope in GDScript, so readiness is read directly off the
-	# awaited signal's own return value instead of a side-effect flag.
 	var http := HTTPRequest.new()
 	root.add_child(http)
 	var started := Time.get_ticks_msec()
@@ -407,9 +331,6 @@ func _finish(passed: bool, summary: String) -> void:
 		file.close()
 		print("wrote ", path)
 
-	# Named for the scenario this run IS, not for the default one: a run writing
-	# MULTI-TARGET-FG5-BRIDGE.json while announcing E2E1_RESULT would credit its
-	# result to a different contract's proof line.
 	print("%s_RESULT=%s checks=%d failures=%d" % [
 		_requested_scenario_id(),
 		"PASS" if passed else "FAIL", _checks, _failures.size(),

@@ -1,51 +1,15 @@
 extends SceneTree
-##
-## E2E1 - final-polish windowed scenario.
-##
-## Everything here needs a real rendering device, so it must be run WITHOUT
-## --headless:
+## On real frames: the FPV shader is unchanged at full signal, and signal loss,
+## detection, history and settings work together without overlapping the HUD.
+## Needs a window. Writes a JSON report to test-output/.
 ##
 ##   bash tools/godot.sh --path . --script res://tests/final_polish_scenario.gd
-##
-## This file grows with the task. It currently holds the one claim that cannot
-## be checked any other way: that the extended feed shader is bit-for-bit the
-## pre-task shader at full signal quality. That guarantee is what lets the
-## degradation treatment be added to a working feed without regressing it, and
-## reading pixels back is the only way to prove it - a headless run gets a null
-## image, and reading the uniforms back only proves what was written, not what
-## was drawn.
-##
-## The pre-task shader is not vendored as a copy: it is read out of Git at the
-## task's own base commit, so this check compares against what actually shipped
-## rather than against a snapshot that could drift with the file it guards.
-##
-## All four loss terms are pinned individually, each by a measure the others do
-## not move: dimming by mean luminance, desaturation by mean saturation, the
-## extra grain by normalised high-frequency energy, and the tear by where in the
-## picture rows are displaced. Deleting any one of them, or any combination,
-## fails this scenario.
-##
-## The tear looks unassertable at first, because its band travels: the position
-## is fract(TIME * loss_tear_speed) and the direction is hashed from
-## floor(TIME * loss_tear_speed), so a naive assertion would depend on which
-## frame the readback landed in, and a permanent gate that fails intermittently
-## is as useless as one that passes vacuously. The way out is that this probe
-## owns loss_tear_speed: at 0.0 both the position and the direction collapse to
-## constants, and the effect becomes exactly measurable.
 
 const DEFAULT_EVIDENCE_NAME := "FINAL-POLISH-E2E1.json"
 const DEFAULT_SCENARIO_ID := "E2E1"
 const DEFAULT_RESULT_LABEL := "FINAL_POLISH_SCENARIO"
 const SCENARIO_COMMAND := "bash tools/godot.sh --path . --script res://tests/final_polish_scenario.gd"
 
-## Where this run should write, read from the user arguments after `--`.
-##
-## Every gate this contract borrows from another one carries this pair, under one
-## rule: a gate run under a borrowing contract writes under that contract's
-## namespace. The default is left exactly as it was so the owning contract's own
-## flagless reproduction command is untouched. Review pass 12 found this gate
-## among four that still wrote their owners' sealed artifacts while only two had
-## been given the flag - a site-level fix mistaken for a class-level one.
 func _requested_evidence_name() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -54,8 +18,7 @@ func _requested_evidence_name() -> String:
 	return DEFAULT_EVIDENCE_NAME
 
 
-## The scenario id this run should record. A run told to write somewhere else is
-## not the owning contract's scenario and must not claim to be it.
+## Scenario id for the report. A run with a custom report name uses its own.
 func _requested_scenario_id() -> String:
 	var args := OS.get_cmdline_user_args()
 	for index in args.size():
@@ -66,9 +29,6 @@ func _requested_scenario_id() -> String:
 	return DEFAULT_SCENARIO_ID
 
 
-## The invocation that produced this artifact, flags and all. Recording the bare
-## command would have a redirected run claim to be the flagless one, whose
-## artifact is somebody else's proof.
 func _actual_command() -> String:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -80,17 +40,16 @@ func _evidence_path() -> String:
 	return "res://test-output/%s" % _requested_evidence_name()
 
 
-## The result line's prefix: unchanged for the flagless run, so the owning
-## contract's logs read as they always did.
+## Prefix of the result line. A run with a custom report name uses its id.
 func _result_label() -> String:
 	if _requested_evidence_name() == DEFAULT_EVIDENCE_NAME:
 		return DEFAULT_RESULT_LABEL
 	return _requested_scenario_id()
 
 const SHADER_PATH := "res://shaders/fpv_scanline.gdshader"
-## The commit this task branched from. The shader at this revision is the
-## definition of "unchanged appearance".
-const BASE_COMMIT := "79af845"
+## Git blob of the shader before signal loss was added; it defines "unchanged
+## appearance". A blob id, unlike a commit id, survives a history rewrite.
+const BASE_SHADER_BLOB := "671347321484cacde8b4f46c59bc6bce371bb3d1"
 const PROBE_SIZE := Vector2i(320, 180)
 
 var _failures: Array[String] = []
@@ -130,9 +89,6 @@ func _check(name: String, passed: bool, detail: String) -> void:
 		print("  FAIL %-58s %s" % [name, detail])
 
 
-## A TextureRect configured exactly like scenes/fpv_panel.tscn's Feed, because
-## the pass-through guarantee depends on the stretch mode: KEEP_ASPECT_CENTERED
-## emits UV inside [0,1], where the shader's clamp is the identity.
 func _probe_viewport(material: ShaderMaterial, texture: Texture2D) -> SubViewport:
 	var viewport := SubViewport.new()
 	viewport.size = PROBE_SIZE
@@ -147,9 +103,6 @@ func _probe_viewport(material: ShaderMaterial, texture: Texture2D) -> SubViewpor
 	return viewport
 
 
-## A deterministic full-gamut source, so the comparison covers the whole colour
-## cube rather than a flat fill that several of the loss terms would leave
-## looking identical anyway.
 func _probe_texture() -> ImageTexture:
 	var image := Image.create(PROBE_SIZE.x, PROBE_SIZE.y, false, Image.FORMAT_RGBA8)
 	for y in range(PROBE_SIZE.y):
@@ -168,7 +121,7 @@ func _pre_task_shader_source() -> String:
 	var exit_code := OS.execute(
 		"git",
 		["-C", ProjectSettings.globalize_path("res://"),
-			"show", "%s:shaders/fpv_scanline.gdshader" % BASE_COMMIT],
+			"show", BASE_SHADER_BLOB],
 		output, true
 	)
 	if exit_code != 0 or output.is_empty():
@@ -176,20 +129,6 @@ func _pre_task_shader_source() -> String:
 	return str(output[0])
 
 
-## Mean luminance and mean saturation.
-##
-## Chosen so the two loss terms can be pinned separately, which a whole-image
-## "how many pixels changed" count cannot do. The pairing has to be orthogonal
-## or one term hides the other:
-##
-##   * Dimming multiplies every channel by the same factor, so it lowers
-##     luminance but leaves saturation - a ratio - untouched.
-##   * Desaturation mixes toward the pixel's own luminance, so it collapses
-##     saturation while leaving luminance exactly where it was.
-##
-## Raw channel spread would NOT work here: dimming scales the spread along with
-## everything else, so deleting the desaturation term alone would still show a
-## collapsed spread and slip through. Saturation normalises that out.
 func _image_stats(image: Image) -> Dictionary:
 	var luma_total := 0.0
 	var saturation_total := 0.0
@@ -199,14 +138,7 @@ func _image_stats(image: Image) -> Dictionary:
 			luma_total += 0.2126 * pixel.r + 0.7152 * pixel.g + 0.0722 * pixel.b
 			var high := maxf(maxf(pixel.r, pixel.g), pixel.b)
 			var low := minf(minf(pixel.r, pixel.g), pixel.b)
-			# Floored rather than skipped: a near-black pixel has no meaningful
-			# hue, and dropping it would change the denominator between the two
-			# images being compared.
 			saturation_total += (high - low) / maxf(high, 0.02)
-	# High-frequency energy, normalised by brightness. Grain is per-pixel noise
-	# added to every channel, so it shows up as luminance differing between
-	# neighbouring pixels; dividing by mean luma cancels the dimming term, which
-	# would otherwise scale this down and let a deleted grain term hide behind it.
 	var neighbour_total := 0.0
 	var neighbour_count := 0
 	for y in range(PROBE_SIZE.y):
@@ -226,9 +158,6 @@ func _image_stats(image: Image) -> Dictionary:
 	}
 
 
-## Mean absolute luminance difference over a horizontal band of rows. Used to
-## tell "this part of the picture moved" from "this part did not", which is how
-## a displacement term is measured without depending on its exact magnitude.
 func _mean_luma_delta_in_rows(a: Image, b: Image, first_row: int, last_row: int) -> float:
 	var total := 0.0
 	var count := 0
@@ -257,13 +186,10 @@ func _count_differing_pixels(a: Image, b: Image) -> Dictionary:
 	return {"differing": differing, "max_channel": max_channel}
 
 
-## Both shaders are drawn in the SAME frame. That matters: both sample TIME for
-## their grain, so rendering them in different frames would differ everywhere
-## for a reason that has nothing to do with the change under test.
 func _the_extended_shader_is_identical_to_the_pre_task_one_at_full_quality() -> void:
 	var pre_task_source := _pre_task_shader_source()
 	_check("the_pre_task_shader_can_be_read_from_git", not pre_task_source.is_empty(),
-		"read %d bytes from %s" % [pre_task_source.length(), BASE_COMMIT])
+		"read %d bytes from %s" % [pre_task_source.length(), BASE_SHADER_BLOB])
 	if pre_task_source.is_empty():
 		return
 
@@ -320,35 +246,19 @@ func _the_extended_shader_is_identical_to_the_pre_task_one_at_full_quality() -> 
 		"%d of %d pixels differ, max channel delta %.8f" % [
 			clean["differing"], total, clean["max_channel"]])
 
-	# Positive control. Without it the check above would also pass if the loss
-	# terms had been deleted, or the shader reduced to a pass-through: proving
-	# "identical when it should be" is only meaningful alongside "different
-	# when it should be".
 	current_material.set_shader_parameter("signal_quality", 0.0)
 	for i in range(4):
 		await process_frame
 	RenderingServer.force_draw(false)
 	await process_frame
-	# Re-read BOTH viewports now. Comparing against the pre-task image captured
-	# several frames ago would measure the CRT grain, which is quantised at
-	# floor(TIME * 24.0) and has moved on by now: that alone differs in ~94% of
-	# pixels whether or not the loss terms do anything, so a control built on it
-	# would pass even with the entire degradation deleted.
 	var pre_task_now := pre_task_viewport.get_texture().get_image()
 	var lost_image := current_viewport.get_texture().get_image()
 	var lost := _count_differing_pixels(pre_task_now, lost_image)
-	# Asserting on the magnitude, not just the count, for the same reason: the
-	# moving grain is bounded by noise_strength (0.05), so a delta above 0.5 can
-	# only come from the loss treatment.
 	_check("the_same_shader_visibly_degrades_the_picture_at_zero_quality",
 		lost["differing"] > total / 2 and lost["max_channel"] > 0.5,
 		"%d of %d pixels differ at zero quality, max channel delta %.4f (must exceed 0.5, which grain at noise_strength 0.05 cannot reach)" % [
 			lost["differing"], total, lost["max_channel"]])
 
-	# The aggregate above is satisfied by any one strong loss term, so deleting
-	# just the dimming or just the desaturation would slip through it. These two
-	# pin those terms individually, using measures each term moves and the other
-	# leaves alone.
 	var clean_stats := _image_stats(pre_task_now)
 	var lost_stats := _image_stats(lost_image)
 	_check("zero_quality_dims_the_picture",
@@ -368,16 +278,6 @@ func _the_extended_shader_is_identical_to_the_pre_task_one_at_full_quality() -> 
 			lost_stats["relative_grain"], clean_stats["relative_grain"],
 			clean_stats["relative_grain"] * 2.0])
 
-	# The tear, pinned deterministically.
-	#
-	# Its band normally travels, which is why it looked unassertable: the band
-	# position is fract(TIME * loss_tear_speed) and its direction is hashed from
-	# floor(TIME * loss_tear_speed). But the probe owns that uniform, and at a
-	# speed of 0.0 BOTH collapse to constants - the band sits at the top of the
-	# picture and the direction stops flipping - so the effect becomes
-	# frame-independent and can be measured exactly. The other loss terms are
-	# neutralised for this one readback so the only thing that can move a pixel
-	# is the displacement itself.
 	current_material.set_shader_parameter("loss_tear_speed", 0.0)
 	current_material.set_shader_parameter("loss_noise_strength", 0.0)
 	current_material.set_shader_parameter("loss_desaturation", 0.0)
@@ -413,7 +313,7 @@ func _the_extended_shader_is_identical_to_the_pre_task_one_at_full_quality() -> 
 	}
 
 	_evidence["pass_through"] = {
-		"base_commit": BASE_COMMIT,
+		"base_shader_blob": BASE_SHADER_BLOB,
 		"probe_pixels": total,
 		"differing_at_full_quality": clean["differing"],
 		"max_channel_delta_at_full_quality": clean["max_channel"],
@@ -428,9 +328,6 @@ func _the_extended_shader_is_identical_to_the_pre_task_one_at_full_quality() -> 
 
 
 func _write_evidence() -> void:
-	# Binding fields the contract's scenario record is checked against, so the
-	# proof artifact identifies which scenario produced it rather than being an
-	# anonymous blob that could have come from anywhere.
 	_evidence["scenario_id"] = _requested_scenario_id()
 	_evidence["kind"] = "integrated-e2e"
 	_evidence["baseline_id"] = "BASELINE-FINAL-POLISH-LIVE"
@@ -461,29 +358,11 @@ func _write_evidence() -> void:
 	print("  evidence: %s" % _evidence_path())
 
 
-## Everything above proves one shader claim in isolation. This drives the real
-## scene instead: the four features running together, in a real window, with a
-## real drone at real positions and the real controls being operated.
-##
-## The settings store is redirected to a test file before the scene enters the
-## tree, so a live run of this scenario never rewrites the player's own saved
-## settings.
 const TEST_SETTINGS_PATH := "user://__final_polish_scenario_settings.cfg"
 
-## HUD pairs that are supposed to sit on top of each other, with the reason.
-## Named rather than excluded silently, so the check still catches a NEW region
-## landing on an existing one.
 const INTENDED_OVERLAPS: Array[String] = [
 	# The detection box is drawn over the feed it was found in.
 	"FpvPanel/HelipadDetectionOverlay",
-	# The settings menu is a centred modal and the enlarged panels reach far
-	# enough left to meet it: 74x35 px against the FPV panel and 74x167 against
-	# the history panel, measured in a real 1280x720 window. The user was given
-	# the three real options - accept it, move the menu off-centre, or hide the
-	# panels while it is open - and chose to accept it: it is only on screen
-	# while they are reading it, and nothing behind it is interactive. Named
-	# here rather than excluded silently, so this check still catches a NEW
-	# region landing on an existing one.
 	"DetectionHistoryPanel/SettingsMenu",
 	"FpvPanel/SettingsMenu",
 	"HelipadDetectionOverlay/SettingsMenu",
@@ -551,7 +430,7 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 	var material := (panel.get_node("Border/Feed") as TextureRect).material as ShaderMaterial
 	var timer := client._timer as Timer
 
-	# --- Feature 1: the feed degrades with range, and detection goes with it ---
+	# Feature 1: the feed degrades with range, and detection goes with it.
 	drone.global_position = Vector3(0.0, 1.6, 0.0)
 	await process_frame
 	await process_frame
@@ -573,7 +452,7 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 		bool(link.call("is_blacked_out")) and timer.paused,
 		"blacked_out %s, timer.paused %s" % [link.call("is_blacked_out"), timer.paused])
 
-	# --- Feature 3: a blackout closes a sighting rather than merging two ---
+	# Feature 3: a blackout closes a sighting rather than merging two.
 	history.call("clear")
 	client.detections_updated.emit([_detection(Rect2i(10, 10, 40, 40), 0.71)])
 	client.detection_unreachable.emit("link_down")
@@ -593,7 +472,7 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 		"signal_quality %.4f, timer.paused %s" % [
 			material.get_shader_parameter("signal_quality"), timer.paused])
 
-	# --- Feature 2: settings change the live world at once ---
+	# Feature 2: settings change the live world at once.
 	var rect_before: Rect2 = panel.call("get_panel_rect")
 	menu.call("set_open", true)
 	await process_frame
@@ -623,13 +502,6 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 		"panel rect %s before, %s after" % [
 			str(rect_before), str(panel.call("get_panel_rect"))])
 
-	# --- Experience: the added panels do not cover what was already there ---
-	#
-	# One pair is meant to overlap and is named here rather than excluded
-	# silently: HelipadDetectionOverlay tracks FpvPanel exactly, because drawing
-	# the detection box on top of the feed is the whole of its job. Every other
-	# pair must be disjoint, so a new region landing on an existing one - which
-	# is what this check exists to catch - still fails.
 	var rects := _visible_hud_rects(scene)
 	var overlaps: Array[String] = []
 	var names: Array = rects.keys()
@@ -646,9 +518,6 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 	_check("no_unintended_hud_regions_overlap_while_the_menu_is_open",
 		overlaps.is_empty(),
 		"regions %s; unintended overlaps %s" % [str(names), str(overlaps)])
-	# The intended pair must still actually overlap: if the overlay ever stopped
-	# tracking the panel, the detection box would be drawn somewhere else, and
-	# this check would otherwise pass by the two simply being disjoint.
 	var overlay_rect: Rect2 = rects.get("HelipadDetectionOverlay", Rect2())
 	var feed_rect: Rect2 = rects.get("FpvPanel", Rect2())
 	_check("the_detection_overlay_still_sits_on_the_feed_panel",
@@ -661,7 +530,7 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 		Input.mouse_mode == Input.MOUSE_MODE_CAPTURED,
 		"mouse_mode = %d (CAPTURED = %d)" % [Input.mouse_mode, Input.MOUSE_MODE_CAPTURED])
 
-	# --- Feature 2: and they survive a restart ---
+	# Feature 2: and they survive a restart.
 	var reloaded: Node = load("res://scripts/settings_store.gd").new()
 	reloaded.settings_path = TEST_SETTINGS_PATH
 	root.add_child(reloaded)
@@ -692,18 +561,9 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SETTINGS_PATH))
 
 
-## Builds one entry of the set HelipadDetectionClient publishes.
-##
-## The client's own inner class rather than a stand-in, so these tests exercise
-## the same object the shipped consumers read - a Dictionary would not, since
-## GDScript has no dot access for one and every consumer reads .box/.confidence.
 func _detection(
 	box: Rect2i, confidence: float, number: int = 1, track_id: int = -1
 ) -> Object:
-	# track_id defaults to the number, which gives each number one stable
-	# identity for the whole of a case - what these tests mean when they report
-	# "pad 1" twice. A case that needs a RECYCLED number, the same key on a
-	# different pad, passes a different track_id explicitly.
 	return preload("res://scripts/helipad_detection_client.gd").TrackedDetection.new(
 		box, confidence, number, number if track_id < 0 else track_id
 	)

@@ -1,13 +1,9 @@
-"""Synthetic helipad and non-helipad images with exact known geometry.
+"""Synthetic helipad and non-helipad images with exact, known geometry.
 
-Real renders prove the detector works on real imagery; these prove it works on
-cases a render cannot easily produce on demand - a marker at the frame edge, a
-deliberately elongated red shape, a red that sits on the far side of the hue
-wrap - and they come with ground truth that is exact by construction rather
-than measured.
-
-The ring proportions mirror the helipad in the Godot sandbox: an outer white
-disc, a red ring at 0.90 of it, an inner white disc at 0.77, and a red H.
+They cover cases that are hard to get from a render on demand: a marker at the
+frame edge, an elongated red shape, red on the far side of the hue wrap. The
+proportions match the in-game helipad: white disc, red ring at 0.90, inner
+white disc at 0.77, red H.
 """
 
 from __future__ import annotations
@@ -25,21 +21,13 @@ GRASS_BGR = (96, 113, 102)
 WHITE_BGR = (229, 233, 240)
 #: Vermilion, which lands in OpenCV's low hue band.
 RED_BGR = (74, 74, 206)
-#: A red pushed towards magenta, which lands past the hue wrap in the high band.
+#: A red pushed towards magenta, past the hue wrap in the high band.
 WRAPPED_RED_BGR = (60, 20, 210)
 
 
 @dataclass(frozen=True)
 class Ground:
-    """The box a correct detection should report, in pixels.
-
-    Convention: width and height are exactly 2*radius, which is one pixel
-    inside the marker's drawn extent - a radius-120 marker occupies 243 px
-    including its anti-aliased edge, and its hard core spans 241. The
-    detector's boxes use OpenCV's inclusive convention instead. The gap is
-    one pixel and it is stated here because a documented limit was once
-    decided by it; no assertion should rest on a margin that small.
-    """
+    """The box a correct detection should report, in pixels."""
 
     x: int
     y: int
@@ -60,13 +48,7 @@ def _draw_marker(
     red_fraction: float = RED_RING_FRACTION,
     rotation_degrees: float = 0.0,
 ) -> None:
-    """Draw one marker onto an existing canvas.
-
-    Split out of render_helipad so several markers can share one image without
-    a second copy of the drawing, which is what the multi-target fixtures need:
-    splicing two separately rendered frames together cuts whichever disc
-    straddles the seam, and a clipped disc scores differently from a whole one.
-    """
+    """Draw one marker onto an existing canvas."""
     cv2.circle(image, centre, radius, white_bgr, -1, lineType=cv2.LINE_AA)
     cv2.circle(image, centre, int(radius * red_fraction), red_bgr, -1, lineType=cv2.LINE_AA)
     cv2.circle(
@@ -82,10 +64,6 @@ def render_helipads(
     background_bgr: tuple[int, int, int] = GRASS_BGR,
 ) -> tuple[np.ndarray, list[Ground]]:
     """Draw several whole markers on one canvas and return each one's true box.
-
-    Every marker is drawn in full, so each is scored as the complete shape it
-    is - which is the point: the detector must report all of them, and a
-    fixture that clipped one would be testing clipping instead.
     """
     height, width = size
     image = np.full((height, width, 3), background_bgr, dtype=np.uint8)
@@ -113,11 +91,7 @@ def render_helipad(
     noise_sigma: float = 0.0,
     seed: int = 7,
 ) -> tuple[np.ndarray, Ground]:
-    """Draw a helipad marker and return it with its exact bounding box.
-
-    red_fraction controls how much of the marker the red ring occupies, which
-    is how a thick-rimmed marker is produced for the rim-search tests.
-    """
+    """Draw a helipad marker and return it with its exact bounding box."""
     height, width = size
     image = np.full((height, width, 3), background_bgr, dtype=np.uint8)
     cx, cy = centre if centre is not None else (width // 2, height // 2)
@@ -201,15 +175,7 @@ def render_red_hexagon(size: tuple[int, int] = (480, 480)) -> np.ndarray:
 
 
 def render_red_confetti(size: tuple[int, int] = (480, 480), seed: int = 5) -> np.ndarray:
-    """Small round red dots on white: round and ringed by white, but tiny.
-
-    This used to claim the area rule is all that refuses them. Measured, that
-    is wrong: with min_contour_area at 1 the confetti is still refused, and
-    refused by roundness - confidence 0.1668, circularity_score 0.1668 against
-    a ring_score of 1.0. So this is a work-bound fixture, and what it keeps
-    honest is that the area bound is a cost control rather than a detection
-    rule. See test_minimum_area_is_a_work_bound_and_cannot_admit_anything.
-    """
+    """Small round red dots on white: round and ringed by white, but tiny."""
     height, width = size
     image = np.full((height, width, 3), WHITE_BGR, dtype=np.uint8)
     rng = np.random.default_rng(seed)
@@ -224,11 +190,7 @@ def render_helipad_ringed_with_colour(
     size: tuple[int, int] = (480, 480), radius: int = 120,
     surround_bgr: tuple[int, int, int] = (60, 230, 60),
 ) -> np.ndarray:
-    """A red disc ringed by a bright but strongly coloured band, not white.
-
-    Bright is not the same as white; only the saturation ceiling separates the
-    two, so this is the fixture that proves it is doing something.
-    """
+    """A red disc ringed by a bright but strongly coloured band, not white."""
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
     cx, cy = width // 2, height // 2
@@ -243,9 +205,6 @@ def render_helipad_with_partial_rim(
     coverage: float = 0.5,
 ) -> tuple[np.ndarray, Ground]:
     """A marker whose white rim survives over only part of its circumference.
-
-    The rest of the rim is painted over with background, which is what a pad
-    half-covered by dirt or shadow looks like to the colour rule.
     """
     image, ground = render_helipad(size=size, radius=radius)
     height, width = size
@@ -265,11 +224,7 @@ def render_helipad_with_partial_rim(
 
 
 def shift_hue(image: np.ndarray, degrees: int) -> np.ndarray:
-    """Rotate hue, which is what a warm or cool illuminant does.
-
-    Scaling all three channels equally leaves hue and saturation untouched, so
-    it cannot exercise the colour floors at all.
-    """
+    """Rotate hue, which is what a warm or cool illuminant does."""
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV).astype(np.int16)
     hsv[:, :, 0] = np.clip(hsv[:, :, 0] + degrees, 0, 179)
     return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
@@ -286,10 +241,6 @@ def render_helipad_on_white_stripe(
     size: tuple[int, int] = (480, 480), radius: int = 90
 ) -> tuple[np.ndarray, Ground]:
     """A marker sitting on a long white stripe, as on a painted taxiway line.
-
-    The region it belongs to is elongated: narrow across, long along. Judging
-    its reach by the smaller dimension would let the box run the length of the
-    stripe, so this is the fixture that pins which dimension is used.
     """
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
@@ -305,11 +256,7 @@ def render_helipad_on_white_stripe(
 def render_helipad_on_a_white_pad(
     pad_width: int, size: tuple[int, int] = (520, 520), radius: int = 120
 ) -> tuple[np.ndarray, Ground]:
-    """A marker centred on a square white pad of a caller-chosen width.
-
-    Sweeping the pad width walks the box across the reach bound, which is how
-    the relationship between box_is_red_core and actual accuracy was measured.
-    """
+    """A marker centred on a square white pad of a caller-chosen width."""
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
     cx, cy = width // 2, height // 2
@@ -324,15 +271,8 @@ def render_helipad_on_a_white_pad(
 def render_hard_edged_annulus_on_white(
     size: tuple[int, int] = (480, 480), radius: int = 110
 ) -> tuple[np.ndarray, Ground]:
-    """A red ring with a dark hole on a white field, drawn without anti-aliasing.
-
-    This is the fixture that actually reaches the seed-lands-on-background
-    branch. Anti-aliased renders hide it: the soft outer edge is neither red
-    nor white, so it joins the background component and inflates that
-    component's bounding box until it happens to match the red contour's own.
-    With hard edges the background component is just the hole, its box is
-    small, it passes the reach bound, and it gets returned as the marker
-    unless the branch is there.
+    """A red ring with a dark hole on a white field, drawn without
+    anti-aliasing.
     """
     height, width = size
     image = np.full((height, width, 3), WHITE_BGR, dtype=np.uint8)
@@ -345,12 +285,7 @@ def render_hard_edged_annulus_on_white(
 def render_helipad_on_vertical_white_stripe(
     size: tuple[int, int] = (480, 480), radius: int = 90
 ) -> tuple[np.ndarray, Ground]:
-    """The horizontal stripe turned on its side.
-
-    The horizontal one alone is passed by any formula that reads the region
-    width. This one is passed by any formula that reads the height. Together
-    they demand a rule that reads both.
-    """
+    """The horizontal stripe turned on its side."""
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
     cv2.rectangle(image, (width // 2 - radius, 0), (width // 2 + radius, height), WHITE_BGR, -1)
@@ -365,14 +300,7 @@ def render_helipad_on_vertical_white_stripe(
 def render_helipad_on_a_short_white_pad(
     size: tuple[int, int] = (480, 480), radius: int = 90
 ) -> tuple[np.ndarray, Ground]:
-    """A marker on a white pad only a little wider than the marker itself.
-
-    Both stripes are extreme enough that the mean of the region's two
-    dimensions still overshoots the bound and falls back correctly. This pad
-    is snug: measured, its mean lands just under the bound while its larger
-    dimension lands just over. So the mean returns the pad's box and the
-    larger dimension returns the marker's.
-    """
+    """A marker on a white pad only a little wider than the marker itself."""
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
     half_w, half_h = int(radius * 1.19), radius
@@ -388,16 +316,7 @@ def render_helipad_on_a_short_white_pad(
 def render_helipad_with_a_fragmented_ring(
     size: tuple[int, int] = (480, 480), radius: int = 110
 ) -> tuple[np.ndarray, Ground]:
-    """A marker whose red ring is cut into arcs by thin white spokes.
-
-    The morphological close is step 2 of the pipeline, and until this fixture
-    existed nothing failed when it was deleted: on every other fixture the
-    largest surviving fragment still cleared roundness on its own, so the step
-    was invisible to the gate. Measured here, the raw mask holds 7 external
-    red contours and the close brings them back to 1. The spokes are drawn
-    hard-edged and 2 px wide on purpose - at 3 px the close no longer bridges
-    them and the marker is lost with or without it, which would prove nothing.
-    """
+    """A marker whose red ring is cut into arcs by thin white spokes."""
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
     cx, cy = width // 2, height // 2
@@ -414,7 +333,8 @@ def render_helipad_with_a_fragmented_ring(
 
 
 def render_clipped_helipad(size: tuple[int, int] = (480, 480), radius: int = 120) -> np.ndarray:
-    """A marker running off the left edge, so its contour is not a full circle."""
+    """A marker running off the left edge, so its contour is not a full circle.
+    """
     height, width = size
     image = np.full((height, width, 3), GRASS_BGR, dtype=np.uint8)
     cx, cy = radius // 2, height // 2

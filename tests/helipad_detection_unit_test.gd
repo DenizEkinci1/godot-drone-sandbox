@@ -1,19 +1,9 @@
 extends SceneTree
-##
-## FG1 - detection bridge unit gate.
-##
-## Everything here is provable without a rendering device or a live network
-## call: the multipart wire format, the HTTPRequest failure-code mapping, the
-## letterbox-aware coordinate math, the percentage label format, the
-## single-in-flight poll guard, and the visibility-based pause. The hit and
-## service-down/recovery paths against a real running service need a drawn
-## frame and a live process and are proven by the windowed scenario instead.
+## Detection client and overlay: multipart body, failure mapping, letterbox
+## math, labels, polling and pad numbering.
 ##
 ##   bash tools/godot.sh --headless --path . --script res://tests/helipad_detection_unit_test.gd
 
-# The global class_name registry is built by the editor and is not available to
-# a plain `--script` run, so both types are preloaded explicitly (matching the
-# established pattern in fpv_unit_test.gd).
 const ClientScript := preload("res://scripts/helipad_detection_client.gd")
 const OverlayScript := preload("res://scripts/helipad_detection_overlay.gd")
 
@@ -46,10 +36,6 @@ func _run() -> void:
 	_coordinate_mapping_is_identity_when_sizes_match(overlay)
 	_coordinate_mapping_letterboxes_a_wide_texture_in_a_square_panel(overlay)
 	_coordinate_mapping_letterboxes_a_wide_texture_in_a_tall_panel(overlay)
-	# Awaited. Without it this returns at its first `await process_frame` and the
-	# suite prints its result and quits before a single one of its checks runs -
-	# which is what it did from the day it was written until the multi-target
-	# work counted its checks against a baseline and found four missing.
 	await _percentage_label_matches_round_half_up_of_confidence()
 
 	await _numbers_stay_on_the_pad_they_were_given_to()
@@ -249,9 +235,6 @@ func _coordinate_mapping_is_identity_when_sizes_match(overlay: Control) -> void:
 
 
 func _coordinate_mapping_letterboxes_a_wide_texture_in_a_square_panel(overlay: Control) -> void:
-	# 320x180 (16:9) into a 200x200 container: scale = min(200/320, 200/180)
-	# = min(0.625, 1.111) = 0.625; displayed 200x112.5, vertical letterbox of
-	# (200-112.5)/2 = 43.75 on each side.
 	var stub := _make_stub_panel_and_rig(Vector2i(200, 200), Vector2i(320, 180))
 	overlay.set("_panel", stub)
 	overlay.set("_rig", stub)
@@ -265,9 +248,6 @@ func _coordinate_mapping_letterboxes_a_wide_texture_in_a_square_panel(overlay: C
 
 
 func _coordinate_mapping_letterboxes_a_wide_texture_in_a_tall_panel(overlay: Control) -> void:
-	# 320x180 (16:9) into a 100x300 tall/narrow container: scale =
-	# min(100/320, 300/180) = min(0.3125, 1.667) = 0.3125; displayed
-	# 100x56.25, horizontal fit exact, vertical letterbox (300-56.25)/2 = 121.875.
 	var stub := _make_stub_panel_and_rig(Vector2i(100, 300), Vector2i(320, 180))
 	overlay.set("_panel", stub)
 	overlay.set("_rig", stub)
@@ -294,9 +274,6 @@ func _percentage_label_matches_round_half_up_of_confidence() -> void:
 	}
 	var ClientScript := preload("res://scripts/helipad_detection_client.gd")
 	for confidence in cases:
-		# The label now leads with the number the player presses, because with
-		# several pads in frame the number is what distinguishes one box from
-		# another - repeating a sentence beside each of nine boxes would not.
 		overlay.call(
 			"_on_detections_updated",
 			[ClientScript.TrackedDetection.new(Rect2i(0, 0, 10, 10), confidence, 3)],
@@ -323,12 +300,6 @@ func _percentage_label_matches_round_half_up_of_confidence() -> void:
 	)
 	overlay.queue_free()
 
-## A client wired for fast expiry, so a grace-period test finishes in a quarter
-## of a second instead of the two-plus seconds the shipped cadence implies.
-##
-## The floor is left at zero and the cadence numbers do the work, which is the
-## same arithmetic the shipped client uses - the test is not reaching past
-## get_number_grace_seconds() to a private field.
 func _fast_client() -> Node:
 	var client := ClientScript.new()
 	client.number_grace_seconds = 0.0
@@ -364,9 +335,6 @@ func _post_detections(client: Node, boxes: Array) -> Array:
 		"detections": items,
 	}).to_utf8_buffer()
 	var published: Array = []
-	# A lambda captures a local by value, so rebinding `published` inside one
-	# would leave the outer array empty. Mutating the array it already holds is
-	# what actually reaches the caller.
 	var capture := func(detections: Array) -> void:
 		published.clear()
 		published.append_array(detections)
@@ -414,15 +382,6 @@ func _a_pad_that_misses_one_poll_keeps_its_number() -> void:
 	var right := Rect2i(240, 30, 40, 40)
 
 	_post_detections(client, [left, right])
-	# Two things are needed for this case to be able to fail, and the first
-	# version had neither; the second had only one. Real time must pass, so
-	# something CAN expire - these settings put the grace at 0.05 + 0.1 = 0.15 s,
-	# and the waits below sit inside it. And the polls must be shaped so that
-	# renumbering from scratch would give a DIFFERENT answer from tracking: with
-	# the same pads reported in the same order every time, a client that had
-	# forgotten everything renumbers them 1, 2 and looks identical to one that
-	# remembered. So the pad that stays is the SECOND one, and the reunion is
-	# reported in the opposite order.
 	await create_timer(0.08).timeout
 	# Only the right pad, which holds number 2. Renumbering from scratch would
 	# hand it 1, the lowest free number.
@@ -468,9 +427,6 @@ func _a_pad_gone_past_the_grace_period_loses_its_number() -> void:
 	await process_frame
 
 
-## Greedy-by-distance matching, which is the reason the pairing is sorted rather
-## than taken first-come: two pads close together must each keep their own
-## number instead of adopting whichever was checked first.
 func _two_pads_passing_close_together_do_not_swap_numbers() -> void:
 	var client := await _fast_client()
 	var a := Rect2i(100, 100, 40, 40)
@@ -479,9 +435,6 @@ func _two_pads_passing_close_together_do_not_swap_numbers() -> void:
 	_check("baseline_close_pads_get_distinct_numbers",
 		_numbers_of(first) == [1, 2], "got %s" % str(_numbers_of(first)))
 
-	# They converge to 20 px apart - well inside each other's match radius of
-	# 40 * 1.5 = 60 px, so both pairings are candidates and only the ordering
-	# decides. Reported b-first to make a position-based answer visible.
 	var closer := _post_detections(
 		client, [Rect2i(140, 100, 40, 40), Rect2i(120, 100, 40, 40)]
 	)
@@ -492,9 +445,6 @@ func _two_pads_passing_close_together_do_not_swap_numbers() -> void:
 	await process_frame
 
 
-## Nine keys, so a tenth pad is drawn and reported but not selectable. Reported
-## rather than dropped, because a pad the player can see but the HUD pretends is
-## not there is worse than one it honestly cannot offer a key for.
 func _a_tenth_pad_is_reported_without_a_number() -> void:
 	var client := await _fast_client()
 	var boxes: Array = []
@@ -518,9 +468,6 @@ func _a_tenth_pad_is_reported_without_a_number() -> void:
 func _only_landable_detections_are_numbered() -> void:
 	var client := await _fast_client()
 	var published: Array = []
-	# A lambda captures a local by value, so rebinding `published` inside one
-	# would leave the outer array empty. Mutating the array it already holds is
-	# what actually reaches the caller.
 	var capture := func(detections: Array) -> void:
 		published.clear()
 		published.append_array(detections)
@@ -554,9 +501,6 @@ func _only_landable_detections_are_numbered() -> void:
 func _a_response_with_no_detections_array_still_reports_its_pad() -> void:
 	var client := await _fast_client()
 	var published: Array = []
-	# A lambda captures a local by value, so rebinding `published` inside one
-	# would leave the outer array empty. Mutating the array it already holds is
-	# what actually reaches the caller.
 	var capture := func(detections: Array) -> void:
 		published.clear()
 		published.append_array(detections)
@@ -581,21 +525,9 @@ func _a_response_with_no_detections_array_still_reports_its_pad() -> void:
 	client.queue_free()
 	await process_frame
 
-## The class filter must not be undone by the fallback beneath it.
-##
-## Found in review pass 8, by probe rather than by reading: the fallback fired
-## whenever the filtered list came out empty, INCLUDING when a list was present
-## and simply held nothing landable. A YOLO backend aimed at some class other
-## than a helipad reports found=true with, say, a bus as its headline, and the
-## client published that bus as pad 1 with a track id - a non-landable object
-## offered to the player as somewhere to land, which is the one thing the class
-## filter exists to prevent.
 func _a_list_with_nothing_landable_in_it_offers_nothing() -> void:
 	var client := await _fast_client()
 	var published: Array = []
-	# A lambda captures a local by value, so rebinding `published` inside one
-	# would leave the outer array empty. Mutating the array it already holds is
-	# what actually reaches the caller.
 	var capture := func(detections: Array) -> void:
 		published.clear()
 		published.append_array(detections)
@@ -641,25 +573,6 @@ func _a_list_with_nothing_landable_in_it_offers_nothing() -> void:
 	client.queue_free()
 	await process_frame
 
-## F9-01. Which class may be landed at is the service's answer, not this
-## client's, because the service is where it is configured.
-##
-## The client used to hold its own constant. That was wrong in both directions:
-## before the class filter it offered whatever the headline named, so a bus
-## reached the player as a landing pad; after it, a service correctly aimed at
-## some other target class had every one of its finds silently dropped. Both
-## cases are driven here from the same body shape, changing only what the
-## service declares.
-
-## The value validated and the value compared have to be the same value.
-##
-## The guard strips to decide whether the declaration is empty. Comparing the
-## raw string three lines later meant a service aimed at "bus " - one trailing
-## space in a .env or a shell export - cleared the guard, matched no detection,
-## and was published as a confident empty set: the exact outcome the guard
-## exists to prevent. Review pass 11 found it. Review pass 12 then found that
-## nothing executed the fix, so reverting it left every gate green. This is
-## that gate.
 func _a_padded_declaration_still_names_the_class_it_names() -> void:
 	var client := await _fast_client()
 	var published: Array = []
@@ -698,9 +611,6 @@ func _a_padded_declaration_still_names_the_class_it_names() -> void:
 func _the_service_decides_which_class_may_be_landed_at() -> void:
 	var client := await _fast_client()
 	var published: Array = []
-	# A lambda captures a local by value, so rebinding `published` inside one
-	# would leave the outer array empty. Mutating the array it already holds is
-	# what actually reaches the caller.
 	var capture := func(detections: Array) -> void:
 		published.clear()
 		published.append_array(detections)
@@ -744,37 +654,21 @@ func _the_service_decides_which_class_may_be_landed_at() -> void:
 	await process_frame
 
 
-## A response that does not say what it is looking for cannot be filtered
-## against, and guessing is what this whole change removes. It joins the
-## existing malformed-response path rather than getting one of its own.
 func _a_response_that_declares_no_target_class_is_refused() -> void:
 	var client := await _fast_client()
 	var reasons: Array[String] = []
-	# A one-cell array, not an int. A GDScript lambda captures a local BY VALUE,
-	# so `published += 1` inside one increments the lambda's own copy and the
-	# outer counter stays 0 forever - the check below then passes no matter what
-	# the client does. Review caught exactly that here, eleven lines under a
-	# comment warning about it. Mutating the array the lambda already holds is
-	# what actually reaches the caller.
 	var published := [0]
 	var on_reason := func(reason: String) -> void: reasons.append(reason)
 	var on_update := func(_d: Array) -> void: published[0] += 1
 	client.detection_unreachable.connect(on_reason)
 	client.detections_updated.connect(on_update)
 
-	# A hit and a MISS, undeclared each way. The rule has no exception: a
-	# response that does not say what it was looking for is malformed whether it
-	# found something or not, and review caught the two orders disagreeing.
 	for body in [
 		JSON.stringify({"found": true, "box": {"x": 1, "y": 2, "width": 3, "height": 4},
 			"confidence": 0.9}),
 		JSON.stringify({"target_class_name": "", "found": true,
 			"box": {"x": 1, "y": 2, "width": 3, "height": 4}, "confidence": 0.9}),
 		JSON.stringify({"found": false, "box": null, "confidence": 0.0, "detections": []}),
-		# Not a string. str() would turn each of these into something non-empty
-		# that clears an emptiness test and then matches no detection, so the
-		# client would announce a confident empty set instead of saying it could
-		# not read the answer.
 		JSON.stringify({"target_class_name": null, "found": true,
 			"box": {"x": 1, "y": 2, "width": 3, "height": 4}, "confidence": 0.9,
 			"detections": [{"class_name": "bus", "confidence": 0.9,

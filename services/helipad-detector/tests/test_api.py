@@ -1,9 +1,5 @@
-"""HTTP-layer tests: the response contract, the 400 paths, and parity with
-calling the detector directly on the same bytes.
-
-The detector itself is proven in test_detector.py; these tests are about what
-the HTTP layer adds - content-type handling, the bounded reader, and mapping
-ImageDecodeError to 400 - not about re-proving detection accuracy.
+"""HTTP tests: the response shape, the 400 paths, and that the endpoint gives
+the same answer as calling the detector directly on the same bytes.
 """
 
 from __future__ import annotations
@@ -38,20 +34,7 @@ def test_a_real_marker_matches_the_detector_called_directly(client):
 
 
 def test_the_classical_response_carries_exactly_its_authorized_fields(client):
-    """found/box/confidence plus detections, and nothing else.
-
-    This test previously asserted a closed {found, box, confidence} contract
-    and said that changing it needed its own sign-off rather than a silent
-    pass-through of as_dict(). That sign-off exists: the multi-target contract
-    lists POST /detect as a changed surface and DetectResponse.detections as a
-    changed contract, because a caller tracking several helipads in one frame
-    cannot work from a single best answer. So detections is now expected here.
-
-    box_is_red_core is still expected to be ABSENT. Detection.as_dict() carries
-    it, nothing has authorized surfacing it, and the reason this test exists is
-    to keep as_dict() from leaking fields into the wire shape by accident - a
-    job it still has for that field.
-    """
+    """found/box/confidence plus detections, and nothing else."""
     payload = synthetic.encode_png(synthetic.render_helipad()[0])
     response = _post(client, payload)
     assert response.status_code == 200
@@ -64,12 +47,7 @@ def test_the_classical_response_carries_exactly_its_authorized_fields(client):
 
 
 def test_the_classical_backend_reports_every_marker_in_the_frame(client):
-    """Four whole markers in one frame come back as four detections.
-
-    The single best answer is still reported in found/box/confidence, so the
-    two halves of the response describe the same image without contradicting
-    each other: the best answer must be one of the detections.
-    """
+    """Four whole markers in one frame come back as four detections."""
     image, grounds = synthetic.render_helipads(
         [((200, 200), 90), ((650, 250), 60), ((300, 680), 110), ((700, 700), 75)]
     )
@@ -81,20 +59,12 @@ def test_the_classical_backend_reports_every_marker_in_the_frame(client):
         f"expected one detection per marker, got {body['detections']}"
     )
     assert all(item["class_name"] == "helipad" for item in body["detections"])
-    # The headline answer is one of them, so the two halves of the response
-    # describe the same image. Ranking is NOT asserted on this fixture: all four
-    # markers score exactly 1.0, and against equal keys a stable sort is
-    # identical in both directions, so the assertion that used to be here passed
-    # with the ordering reversed. It is asserted below instead, on radii
-    # measured to score differently.
     assert body["box"] in [item["box"] for item in body["detections"]]
 
 
 def test_the_live_response_ranks_detections_strongest_first(client):
-    """Radii measured to separate: 110 -> 1.000000, 28 -> 0.979140, 18 -> 0.829120.
-
-    The separation itself is asserted, so this cannot quietly become vacuous
-    again if the scoring ever flattens these three.
+    """Radii measured to separate: 110 -> 1.000000, 28 -> 0.979140, 18 ->
+    0.829120.
     """
     image, _grounds = synthetic.render_helipads(
         [((200, 200), 110), ((650, 220), 28), ((300, 680), 18)]
@@ -109,11 +79,7 @@ def test_the_live_response_ranks_detections_strongest_first(client):
 
 
 def test_a_frame_with_no_marker_reports_an_empty_detection_list(client):
-    """Present and empty, not absent.
-
-    A caller should never have to tell "this backend does not report several
-    markers" apart from "there are none in this frame".
-    """
+    """Present and empty, not absent."""
     payload = synthetic.encode_png(synthetic.render_red_disc_without_white())
     response = _post(client, payload)
     assert response.status_code == 200
@@ -139,7 +105,8 @@ def test_a_jpeg_upload_is_also_accepted(client):
 
 
 def test_an_empty_upload_is_rejected_not_reported_as_absent(client):
-    """A broken upload must never look like a completed 'nothing found' answer."""
+    """A broken upload must never look like a completed 'nothing found' answer.
+    """
     response = _post(client, b"")
     assert response.status_code == 400
     assert "empty" in response.json()["detail"]
@@ -158,17 +125,7 @@ def test_an_unsupported_content_type_is_rejected_before_any_decoding(client):
 
 
 def test_a_request_with_no_content_type_header_at_all_is_a_clean_400(client):
-    """The cumulative branch review's second finding: this used to be a 500.
-
-    Moving from a declarative UploadFile parameter to a raw Request (to fix
-    SEC-1, the unbounded-read finding) meant this module took over deciding
-    what happens when there is no multipart boundary to find at all - and the
-    first version of that decision let a missing Content-Type header reach
-    MultiPartParser.parse(), which does self.headers["Content-Type"] as a
-    plain dict lookup and raises KeyError, not caught by this module's own
-    except MultiPartException. httpx sets no Content-Type header for a bare
-    `content=` body, which is exactly this case.
-    """
+    """A request with no content type gets a 400, not a server error."""
     response = client.post("/detect", content=b"hello world")
     assert response.status_code == 400
     assert "multipart/form-data" in response.json()["detail"]
@@ -176,13 +133,6 @@ def test_a_request_with_no_content_type_header_at_all_is_a_clean_400(client):
 
 def test_a_generic_content_type_falls_back_to_byte_level_detection(client):
     """A generic or absent content type is not the same as an unsupported one.
-
-    A client that does not know or will not declare a specific type sends
-    application/octet-stream, or nothing the multipart layer can infer from
-    an extensionless filename - httpx itself defaults to octet-stream in that
-    case, which is what first caught this. Neither is a claim about the
-    format, so the byte-level check in detect_helipad is what actually
-    decides, and a genuine PNG must still succeed either way.
     """
     payload = synthetic.encode_png(synthetic.render_helipad()[0])
 
@@ -198,13 +148,7 @@ def test_a_generic_content_type_falls_back_to_byte_level_detection(client):
 
 
 def test_a_jpeg_upload_declared_with_the_non_standard_jpg_alias_is_accepted(client):
-    """image/jpg is in the accepted set but was never exercised.
-
-    It is not an IANA-registered type - image/jpeg is - but some clients send
-    it anyway, which is why it is accepted rather than pruned. Confirmed by
-    mutation that nothing else in the suite reaches this value: removing it
-    from _ACCEPTED_CONTENT_TYPES left every test green.
-    """
+    """image/jpg is in the accepted set but was never exercised."""
     payload = synthetic.encode_jpeg(synthetic.render_helipad()[0])
     response = client.post("/detect", files={"file": ("upload.jpg", payload, "image/jpg")})
     assert response.status_code == 200
@@ -242,13 +186,7 @@ def test_an_oversized_upload_is_rejected_with_400_not_500(client):
 
 
 def _real_png_padded_to(target_bytes: int) -> bytes:
-    """A genuinely valid, decodable PNG at close to an exact byte length.
-
-    Pads with a private ancillary chunk (lowercase first letter, per the PNG
-    spec, so a decoder that does not recognise it must skip it rather than
-    fail) inserted just before IEND, filled with incompressible bytes so its
-    size is not lost to zlib on re-encode.
-    """
+    """A genuinely valid, decodable PNG at close to an exact byte length."""
     image, _ = synthetic.render_helipad(size=(1600, 1600), centre=(800, 800), radius=700)
     import cv2
 
@@ -267,18 +205,7 @@ def _real_png_padded_to(target_bytes: int) -> bytes:
 
 
 def test_a_file_right_at_the_byte_ceiling_is_not_falsely_rejected(client):
-    """The cumulative branch review's other finding: multipart framing counted
-    against the file's own budget.
-
-    The bounded read that fixed SEC-1 was first written to stop at exactly
-    max_upload_bytes - but that bound covers the whole multipart body, and the
-    boundary line plus the file part's own Content-Disposition and
-    Content-Type headers add on the order of 150-200 bytes on top of the
-    file's content. A file legitimately at the documented ceiling was pushed
-    just over that raw-body bound by bytes that were never its own, and
-    rejected with a misleading "exceeds the byte limit" for content that did
-    not. This is a real, valid, decodable PNG at exactly max_upload_bytes.
-    """
+    """Multipart framing must not count against the file's own size limit."""
     payload = _real_png_padded_to(SETTINGS.max_upload_bytes)
     assert len(payload) == SETTINGS.max_upload_bytes
     response = _post(client, payload)
@@ -290,16 +217,6 @@ def test_a_file_right_at_the_byte_ceiling_is_not_falsely_rejected(client):
 
 def test_a_header_heavy_part_still_does_not_falsely_reject_a_near_ceiling_file(client):
     """The first margin (8 KiB) was itself defeated by overhead, not content.
-
-    Six custom headers on the file part, each individually within the
-    parser's own limits, push framing to about 18 KB for a file 100 bytes
-    under the ceiling - comfortably past the first margin, comfortably under
-    the current one. python_multipart does in fact cap both header count (8)
-    and header line length (~4.2 KB) per part - DEFAULT_MAX_HEADER_COUNT and
-    DEFAULT_MAX_HEADER_SIZE - which is what makes the current margin a
-    provable bound rather than another guess; this fixture stays well inside
-    those caps to prove the margin holds for realistic-shaped abuse, not only
-    in the narrow theoretical worst case.
     """
     payload = _real_png_padded_to(SETTINGS.max_upload_bytes - 100)
     boundary = b"----margintest"
@@ -345,41 +262,13 @@ def test_a_header_heavy_part_still_does_not_falsely_reject_a_near_ceiling_file(c
 )
 def test_a_malformed_multipart_body_is_a_clean_400_not_a_500(client, label, content_type, body):
     """python_multipart's own parser raises outside Starlette's exception type.
-
-    Starlette's MultiPartException covers only the checks Starlette makes
-    itself (too many files/fields, a part over max_part_size, a missing
-    boundary parameter). The byte-level state machine underneath - invoked
-    from inside MultiPartParser.parse() - raises python_multipart's own
-    FormParserError (or a subclass) for a genuinely malformed stream, and
-    that is a different exception hierarchy entirely. All three shapes here
-    escaped a narrower `except MultiPartException` as an unhandled 500.
     """
     response = client.post("/detect", content=body, headers={"content-type": content_type})
     assert response.status_code == 400, f"{label}: got {response.status_code}, not a clean 400"
 
 
 def test_extra_form_fields_are_rejected_not_silently_ignored(client):
-    """A different gap than the margin, found while investigating it.
-
-    This is not another instance of BODY-1/MARGIN-1 (a legitimate file
-    falsely rejected) - a request carrying fields this endpoint's contract
-    never defines was never legitimate to begin with. What was actually
-    wrong: before max_fields=0 was added to the parser, such a request was
-    silently ACCEPTED - Starlette's own default (max_fields=1000) tolerates
-    20 small decoy fields without complaint, form.get("file") still finds
-    the real file, and the decoys are processed and thrown away with no
-    signal that the request did not match the contract at all. Measured:
-    with the parser left at its default, this exact request returns 200 and
-    a correct detection, the decoys completely invisible to the caller.
-    Confirmed by mutation - removing max_fields=0 reproduces that silent
-    acceptance exactly. A large-decoy-count variant (950 fields) was tried
-    first and found to prove nothing on its own: its ~305 KB of decoy
-    overhead is bigger than the 256 KiB margin in app/main.py, but paired
-    with a near-ceiling file that made the REQUEST'S TOTAL SIZE exceed the
-    full rejection threshold (max_upload_bytes + margin, 8,650,752 bytes
-    against a measured 8,693,058) - rejected by the margin regardless of
-    field count, so it did not discriminate this fix at all.
-    """
+    """A different gap than the margin, found while investigating it."""
     import cv2
 
     image, _ = synthetic.render_helipad(size=(400, 400), centre=(200, 200), radius=150)
@@ -407,7 +296,9 @@ def test_extra_form_fields_are_rejected_not_silently_ignored(client):
 
 
 def test_a_jpeg_header_declaring_a_huge_image_is_refused_before_decoding(client):
-    """The pre-decode pixel guard still applies end to end, through the HTTP layer."""
+    """The pre-decode pixel guard still applies end to end, through the HTTP
+    layer.
+    """
     import cv2
 
     ok, buffer = cv2.imencode(".jpg", synthetic.render_helipad(radius=40)[0])
@@ -444,16 +335,7 @@ class _EndlessRequest:
 
 
 def test_the_bounded_reader_stops_once_the_ceiling_is_crossed():
-    """Bounds memory even against an endless stream.
-
-    TestClient posting one large-but-finite body would not distinguish
-    'bounded reading' from 'happened to fit in memory anyway'. An endless
-    stream is what actually proves the reader stops itself rather than
-    reading everything and checking the length afterwards - the same gap
-    detect_image's header-declared-size guards close on the decode side, and
-    the gap this module's docstring records finding in Starlette's own
-    multipart parser, which has no such bound for file parts at all.
-    """
+    """Bounds memory even against an endless stream."""
     request = _EndlessRequest()
     limit = DetectorSettings().max_upload_bytes
 
@@ -465,23 +347,8 @@ def test_the_bounded_reader_stops_once_the_ceiling_is_crossed():
 
 
 def test_openapi_still_documents_the_multipart_file_upload(client):
-    """Taking a raw Request instead of a declarative UploadFile parameter
-    (for SEC-1) means FastAPI no longer generates this automatically - without
-    openapi_extra, /openapi.json described POST /detect with no request body
-    at all, and /docs's "Try it out" had no field to attach a file to. The
-    actual contract did not change; only whether it was still discoverable.
-
-    Two rounds of a hand-copied schema each carried a claim of matching a
-    real UploadFile parameter that went stale as this repo's pinned FastAPI
-    changed what one actually generates - format: binary, then a missing
-    title. app.main._upload_file_request_body_schema now generates this from
-    a genuine throwaway UploadFile route instead of a maintained copy, which
-    is what these values are pinned against here - not "the schema we wrote
-    happens to equal itself," but the literal shape a version of FastAPI new
-    enough to be installed is known to produce. If a future FastAPI upgrade
-    changes that shape, this is the test that should fail, and would be
-    telling the truth when it does: the generator's output changed, which is
-    exactly the case a hand-copied schema could not detect on its own.
+    """The handler reads a raw Request, so the upload is declared by hand in
+    openapi_extra. Without it, /docs has no field to attach a file to.
     """
     spec = client.get("/openapi.json").json()
     request_body = spec["paths"]["/detect"]["post"]["requestBody"]
@@ -496,21 +363,13 @@ def test_openapi_still_documents_the_multipart_file_upload(client):
     }
 
 
-# --- Backend dispatch: DETECTOR_BACKEND, the additive detections field, and
-# the fail-fast startup guarantee. main.py reads its backend once at import
-# time, so exercising a different backend in-process means reloading the
-# module with the environment variable already set - the same reload
-# mechanism Python itself provides for exactly this, not a workaround. The
-# live, real-subprocess proof of an actual restart-driven switch is
-# tests/e2e_backend_switch.py; these tests cover the in-process dispatch and
-# response-shape logic at unit speed.
-
 
 @pytest.fixture()
 def yolo_app_module(monkeypatch):
-    """Reloads app.main with DETECTOR_BACKEND=yolo, then reloads it back to
-    the default afterward so later tests in this file see classical mode
-    again regardless of test order."""
+    """Reloads app.main with DETECTOR_BACKEND=yolo, then reloads it back to the
+    default afterward so later tests in this file see classical mode again
+    regardless of test order.
+    """
     import importlib
 
     import app.main as main_module
@@ -603,11 +462,7 @@ def test_yolo_settings_environment_overrides_reach_the_running_app(monkeypatch):
 
 
 def test_every_response_declares_the_landing_target(client):
-    """Present on a hit and on a miss, and on a rejected image's sibling.
-
-    A client filtering on this field cannot treat its absence as anything but
-    malformed, so "sometimes present" would be the same bug in a new place.
-    """
+    """Present on a hit and on a miss, and on a rejected image's sibling."""
     hit = _post(client, synthetic.encode_png(synthetic.render_helipad()[0]))
     miss = _post(client, synthetic.encode_png(synthetic.render_red_disc_without_white()))
     assert hit.json()["target_class_name"] == "helipad"
@@ -615,16 +470,7 @@ def test_every_response_declares_the_landing_target(client):
 
 
 def test_a_padded_target_class_is_normalised_not_carried_through():
-    """A padded setting must not become a target that can never be found.
-
-    YOLO_TARGET_CLASS_NAME="bus " - one trailing space from a .env, a compose
-    file or a shell export - used to pass the dataclass's own emptiness check,
-    be stored unstripped, be declared on the wire verbatim, and then match no
-    class in the model's vocabulary, so the service answered found=false for
-    every frame forever while looking correctly configured. Review pass 11
-    found it; review pass 12 then found that nothing executed the fix, so
-    reverting it left every gate green. This is that gate.
-    """
+    """A padded setting must not become a target that can never be found."""
     from app.yolo_detector import YoloDetectorSettings
 
     for raw in ("bus ", " bus", "  bus  ", "\tbus\n"):
@@ -633,18 +479,13 @@ def test_a_padded_target_class_is_normalised_not_carried_through():
     # The field beside it, for the same reason: load_model uses model_path as
     # both the cache key and the path handed to YOLO().
     assert YoloDetectorSettings(model_path=" yolov8n.pt ").model_path == "yolov8n.pt"
-    # And the whitespace-only case stays refused rather than normalised to empty.
+    # A whitespace-only name is still refused, not normalised to empty.
     with pytest.raises(ValueError, match="target_class_name must not be empty"):
         YoloDetectorSettings(target_class_name="   ")
 
 
 def test_a_padded_target_class_is_declared_stripped_on_the_wire(monkeypatch):
-    """The normalisation has to reach the response, not just the dataclass.
-
-    The client filters detections on the declared value, so a padded
-    declaration on the wire is the failure mode even when the service's own
-    matching happens to work.
-    """
+    """The normalisation has to reach the response, not just the dataclass."""
     from app import main as main_module
     from app.yolo_detector import YoloDetectorSettings
 
@@ -667,19 +508,12 @@ def test_a_padded_target_class_is_declared_stripped_on_the_wire(monkeypatch):
         response = _post(configured, synthetic.encode_png(synthetic.render_helipad()[0]))
     body = response.json()
     assert body["target_class_name"] == "bus"
-    # And the thing the client would filter on actually matches what it is given.
+    # What the client filters on matches the class it was given.
     assert body["detections"][0]["class_name"] == body["target_class_name"]
 
 
 def test_a_target_the_model_cannot_report_is_refused_at_startup():
-    """"Either it works or it is refused" has to hold for a typo too.
-
-    A target absent from the loaded model's vocabulary - "buss", "Bus", a label
-    from another model's set - passed every validation, was declared on the
-    wire, and matched nothing forever. Review pass 12 measured that the promise
-    held only for padding, so the general case is now decided at the same eager
-    model load where a bad model_path already fails the service closed.
-    """
+    """"Either it works or it is refused" has to hold for a typo too."""
     from app.yolo_detector import (
         ModelLoadError,
         YoloDetectorSettings,
@@ -704,9 +538,6 @@ def test_a_target_the_model_cannot_report_is_refused_at_startup():
         assert_target_in_vocabulary(
             ListModel(), YoloDetectorSettings(target_class_name="buss")
         )
-    # A model that does not expose names is left alone rather than refused: the
-    # check is for an operator's typo against a known vocabulary, not a filter
-    # on model shapes this service has not seen.
     class Opaque:
         pass
 
@@ -715,10 +546,6 @@ def test_a_target_the_model_cannot_report_is_refused_at_startup():
 
 def test_the_declared_target_follows_the_configured_one(monkeypatch):
     """The whole point of the field: it is not a constant, it is configuration.
-
-    Driven through the module's own settings object rather than by starting a
-    YOLO backend, which needs a model file; what is asserted is that the
-    response reports the CONFIGURED target rather than a hardcoded default.
     """
     from app import main as main_module
     from app.yolo_detector import YoloDetectorSettings
