@@ -10,8 +10,7 @@
 #   GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot bash tools/godot.sh --version
 set -euo pipefail
 
-# An explicit override must be honoured or reported; silently falling back to a
-# different engine build would hide which binary produced a result.
+# Use GODOT_BIN as given or fail; never fall back to another binary.
 if [[ -n "${GODOT_BIN:-}" ]]; then
 	if [[ ! -x "$GODOT_BIN" ]]; then
 		echo "tools/godot.sh: GODOT_BIN is set to '$GODOT_BIN', which is not an executable file." >&2

@@ -1,32 +1,22 @@
 class_name FpvPanel
 extends Control
-##
-## On-screen panel showing the drone's onboard feed.
-##
-## The panel only draws. It finds the rig through the "fpv_rig" group, asks it
-## for the feed texture and lays itself out in the top-right corner clear of the
-## speed readout and the control hint. Nothing here captures, encodes or decides
-## anything about the feed; that all belongs to the rig.
-##
-## Every value below is an @export and is applied live, so the layout and the
-## effect can be retuned from the inspector without touching this file.
+## Shows the onboard FPV feed in the top-right corner, with a light scanline
+## effect and signal-loss noise driven by FpvSignalLink. It finds the camera
+## through the "fpv_rig" group. Hides when the window is too small.
 
-## Size of the feed area in pixels, excluding the border.
+## Feed area in pixels, without the border.
 @export var panel_size: Vector2i = Vector2i(480, 270):
 	set(value):
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
 		_apply_layout()
 
-## Distance from the top-right corner of the screen, in pixels.
+## From the top-right corner.
 @export var panel_margin: Vector2i = Vector2i(20, 16):
 	set(value):
 		panel_margin = value
 		_apply_layout()
 
-## Thickness of the frame drawn around the feed, in pixels.
-## Width kept clear on the left for the rest of the HUD. When the window is too
-## narrow to host the panel without crossing into it, the panel hides itself
-## rather than covering the speed readout.
+## Width kept free on the left for the rest of the HUD.
 @export_range(0, 2000, 1) var reserved_left_px: int = 340:
 	set(value):
 		reserved_left_px = value
@@ -37,14 +27,12 @@ extends Control
 		border_width = value
 		_apply_layout()
 
-## Colour of that frame.
 @export var border_color: Color = Color(0.878431, 0.898039, 0.921569, 0.85):
 	set(value):
 		border_color = value
 		_apply_layout()
 
-## Turns the scanline and noise treatment on or off. The feed itself is
-## unaffected either way.
+## Scanlines and noise only; the feed itself is unaffected.
 @export var effect_enabled: bool = true:
 	set(value):
 		effect_enabled = value
@@ -65,13 +53,10 @@ extends Control
 		noise_strength = value
 		_apply_effect()
 
-## The FpvSignalLink whose quality drives the degradation treatment. Left
-## unset, the panel behaves exactly as it did before the link existed: quality
-## stays at 1.0 and every degradation term contributes nothing.
+## Optional. Without a link the feed is always drawn at full quality.
 @export var signal_link_path: NodePath
 
-## Appearance of the feed at zero signal quality. Every one of these is scaled
-## by the loss inside the shader, so all of them vanish at full quality.
+## How the feed looks at zero signal. Scaled by the loss in the shader.
 @export_range(0.0, 1.0, 0.01) var loss_noise_strength: float = 0.55:
 	set(value):
 		loss_noise_strength = value
@@ -122,9 +107,8 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	# The rig builds its viewport texture when it enters the tree, and may enter
-	# after this panel is ready, so the group is re-queried rather than latched
-	# at _ready. Polling stops as soon as there is something to draw.
+	# The rig may enter the tree after this panel, so keep looking until it
+	# does.
 	if _feed == null or _feed.texture != null:
 		set_process(false)
 		return
@@ -142,12 +126,8 @@ func _resolve_rig() -> void:
 			_warned_about_missing_rig = true
 			push_warning("FpvPanel found no node in the \"fpv_rig\" group yet; the panel stays blank until one appears.")
 		return
-	# Two independent exports describe one picture, and they are meant to differ
-	# now: the settings menu changes the feed resolution while the panel keeps
-	# the same size on screen, which is what a resolution setting means. The
-	# Feed's STRETCH_KEEP_ASPECT_CENTERED handles the scaling. Reported once at
-	# a glance-level so a mismatch nobody intended is still visible, without
-	# telling the reader to "fix" a configuration the game now ships.
+	# The feed resolution is a setting and the panel keeps its size, so these
+	# can differ. The texture is scaled to fit; log it once anyway.
 	var feed_size: Vector2i = _rig.get("fpv_resolution")
 	if feed_size != panel_size and not _warned_about_size_mismatch:
 		_warned_about_size_mismatch = true
@@ -162,9 +142,6 @@ func _resolve_link() -> void:
 	if signal_link_path == NodePath():
 		return
 	var candidate := get_node_or_null(signal_link_path)
-	# Shape-checked before use for the same reason the detection client checks
-	# its own link: an unguarded call on a wrong-typed node would leave these
-	# two consumers disagreeing about whether the link is up.
 	if candidate == null or not candidate.has_method("get_link_quality"):
 		push_warning(
 			"FpvPanel cannot use signal_link_path \"%s\" " % signal_link_path
@@ -173,8 +150,6 @@ func _resolve_link() -> void:
 		return
 	_link = candidate
 	_link.connect("link_quality_changed", _on_link_quality_changed)
-	# Take the link's current value rather than waiting for its next change, so
-	# a panel that becomes ready mid-blackout does not draw one clean frame.
 	_signal_quality = _link.call("get_link_quality")
 
 
@@ -183,22 +158,16 @@ func _on_link_quality_changed(quality: float) -> void:
 	_apply_effect()
 
 
-## The signal quality currently being drawn, 1.0 when there is no link node.
-## Exposed so a test can compare what the panel believes against what the link
-## reports, rather than reading the shader back.
 func get_signal_quality() -> float:
 	return _signal_quality
 
 
-## The texture currently drawn, or null when the feed has not been attached.
-## Exposed so the engine-driven probe can assert what is on screen.
 func get_feed_texture() -> Texture2D:
 	if _feed == null:
 		return null
 	return _feed.texture
 
 
-## Screen rectangle the panel occupies, border included.
 func get_panel_rect() -> Rect2:
 	if _border == null:
 		return Rect2()
@@ -219,16 +188,12 @@ func _apply_layout() -> void:
 	var border := Vector2(border_width, border_width)
 	var outer := Vector2(panel_size) + border * 2.0
 
-	# Anchor both horizontal edges to the right of the screen and place the
-	# panel with offsets. Control.position is measured from the parent's origin,
-	# not from the anchor, so assigning it here would put the panel off-screen
-	# to the left of a right-anchored control.
+	# Right-anchored and placed with offsets. position would be measured from
+	# the parent origin and put the panel off-screen.
 	anchor_left = 1.0
 	anchor_right = 1.0
 	anchor_top = 0.0
 	anchor_bottom = 0.0
-	# Never let the panel leave the screen, and never let it cross into the
-	# space reserved for the rest of the HUD.
 	var screen := get_viewport_rect().size
 	var available := screen.x - float(reserved_left_px) - float(panel_margin.x)
 	var fits := outer.x <= available and outer.y + float(panel_margin.y) <= screen.y
@@ -262,8 +227,7 @@ func _apply_effect() -> void:
 	var material := _feed.material as ShaderMaterial
 	if material == null:
 		return
-	# Zeroing the uniforms is how the effect switches off: the shader stays
-	# bound, so there is no second code path to keep in step.
+	# Switching off means zeroing the uniforms; the shader stays bound.
 	material.set_shader_parameter(
 		"scanline_strength", scanline_strength if effect_enabled else 0.0
 	)
@@ -271,12 +235,8 @@ func _apply_effect() -> void:
 	material.set_shader_parameter(
 		"noise_strength", noise_strength if effect_enabled else 0.0
 	)
-	# The degradation treatment deliberately has NO enable flag of its own.
-	# `effect_enabled` above owns the cosmetic CRT layer; signal quality is
-	# gameplay state that the detection gate reads too, so a panel-private
-	# override would let the feed look perfect while detection stayed dead -
-	# exactly the disagreement FpvSignalLink exists to make impossible. The one
-	# way to stop the treatment is to stop the link from reporting loss.
+	# effect_enabled doesn't hide signal loss: detection reads the same link, so
+	# the feed must never look fine while detection is down.
 	material.set_shader_parameter("signal_quality", _signal_quality)
 	material.set_shader_parameter("loss_noise_strength", loss_noise_strength)
 	material.set_shader_parameter("loss_tear_strength", loss_tear_strength)

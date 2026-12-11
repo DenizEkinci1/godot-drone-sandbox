@@ -15,11 +15,8 @@ SERVICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV_DIR="$SERVICE_DIR/.venv"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-# The environment is rebuilt when it is missing, when requirements.txt has
-# changed since it was built, or when a previous install was interrupted and
-# left it unusable. Checking only that bin/python exists leaves a half-installed
-# environment in place for good, and silently serves versions that no longer
-# match the pins.
+# Rebuild when the environment is missing, when requirements.txt changed, or
+# when an earlier install was interrupted.
 STAMP_FILE="$VENV_DIR/.requirements.sha256"
 REQUIREMENTS="$SERVICE_DIR/requirements.txt"
 want_stamp="$(shasum -a 256 "$REQUIREMENTS" | awk '{print $1}')"

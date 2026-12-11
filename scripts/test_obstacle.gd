@@ -1,31 +1,18 @@
 class_name TestObstacle
 extends Node3D
-##
-## A car-sized trial obstacle the player puts on the main helipad and takes off
-## again with one key, so the landing-zone check can be seen working in the
-## game: with it on the pad an automatic landing there stops with
-## "Pistte engel var"; without it the landing goes through.
-##
-## It stands offset_metres from the pad's centre, not on it. The drone starts at
-## the centre and the reset key puts it back there, so an obstacle on the
-## centre would be inside the drone; 3.5 m out it is still well inside the
-## zone the monitor watches (8 m) and is caught from 30 m back (Faz 2, record
-## 96). It is a plain solid box - a collider the LiDAR's rays strike and a mesh
-## the camera draws - and nothing else in the game treats it specially.
-##
-## The key is the player's only while the settings menu is closed: a key
-## pressed into the open menu is the menu's, as for the scan key.
+## A car-sized box the player can put on the main helipad and take off again
+## with the O key, to see the landing-zone check work. It sits off-centre
+## because the drone starts in the middle of the pad.
 
-## The pad the obstacle is put on.
 @export var pad_path: NodePath
-## The settings menu, so a key typed into it is left alone. Optional.
+## Optional. Keys typed into the open menu are ignored.
 @export var settings_menu_path: NodePath
 
-## Where it stands, from the pad's centre, along the ground.
+## From the pad's centre.
 @export var offset_metres: Vector3 = Vector3(3.5, 0.0, 0.0)
-## A car: 1.8 m wide, 1.5 m tall, 4.2 m long.
+## Width, height, length in metres.
 @export var size_metres: Vector3 = Vector3(1.8, 1.5, 4.2)
-## Height of the pad's deck above its origin - the top of its collider.
+## Top of the pad's collider above its origin.
 @export var deck_height_metres: float = 0.2
 
 const ACTION := "test_obstacle"
@@ -42,8 +29,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	toggle()
 
 
-## Puts the obstacle on the pad, or takes it off if it is there. Returns
-## whether it is on the pad afterwards.
+## Returns whether the obstacle is on the pad afterwards.
 func toggle() -> bool:
 	if is_placed():
 		remove()
@@ -52,8 +38,6 @@ func toggle() -> bool:
 	return is_placed()
 
 
-## Puts the obstacle on the pad. Does nothing if it is already there or there
-## is no pad.
 func place() -> void:
 	if is_placed():
 		return
@@ -83,7 +67,6 @@ func place() -> void:
 	_body = body
 
 
-## Takes the obstacle off the pad, if it is there.
 func remove() -> void:
 	if not is_placed():
 		return
@@ -95,12 +78,10 @@ func is_placed() -> bool:
 	return _body != null and is_instance_valid(_body)
 
 
-## The obstacle's body while it is on the pad, otherwise null.
 func get_obstacle() -> StaticBody3D:
 	return _body if is_placed() else null
 
 
-## True while the settings menu is covering the screen.
 func _menu_is_open() -> bool:
 	if settings_menu_path == NodePath():
 		return false

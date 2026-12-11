@@ -1,15 +1,13 @@
-# Pinned to the versions this service was built and measured against on
-# Python 3.14.6. Headless OpenCV is deliberate: the service never opens a
-# window, and the headless wheel drops the GUI dependencies.
+# Pinned versions, tested on Python 3.14.6. Headless OpenCV because the
+# service never opens a window.
 fastapi==0.141.1
 uvicorn==0.52.4
 python-multipart==0.0.32
 opencv-python-headless==5.0.0.93
 numpy==2.5.2
 
-# YOLOv8 detection backend (DETECTOR_BACKEND=yolo). AGPL-3.0 licensed - see
-# the "Lisans notu" section in README.md before deploying this service
-# anywhere other than local/personal use.
+# YOLOv8 backend (DETECTOR_BACKEND=yolo). AGPL-3.0: read THIRD_PARTY_NOTICES.md
+# at the repository root before using it anywhere beyond local use.
 ultralytics==8.4.131
 
 # Test and proof dependencies.

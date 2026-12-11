@@ -1,32 +1,18 @@
 class_name AutoLandingHud
 extends Control
-##
-## Everything the player sees and presses for an automatic landing: the offer,
-## the running status, the outcome, and the two keys.
-##
-## Rendering and input only. It decides nothing about the landing itself - it
-## asks the autopilot what may be offered and what is happening, and forwards
-## two key presses. That keeps one authority over the landing, so the prompt can
-## never offer something select() would refuse: both are built from the same
-## get_selectable_numbers().
-##
-## The prompt appears only while a pad is actually in shot, because that is the
-## same condition the autopilot approves on. An offer that outlived the
-## detection would be an offer to land at a pad the drone can no longer see.
+## The landing prompt, the running status and the result, plus the number and
+## cancel keys. It decides nothing itself: the prompt is built from the same
+## get_selectable_numbers() that select() checks, so the two can't disagree.
 
-# Preloaded rather than reached by class_name: the global class registry is
-# built by the editor and is not available to a plain `--script` run, which is
-# how this project's gates execute.
+# preload rather than class_name, which isn't available under --script.
 const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 
-## The autopilot this drives and reports.
 @export var autopilot_path: NodePath
 
-## The settings menu, so its keys and these two never both fire on one press.
+## So a key press goes to the menu or to the landing, never both.
 @export var settings_menu_path: NodePath
 
-## Distance from the bottom of the window, in pixels. Sits above the control
-## hint rather than over it.
+## Pixels from the bottom of the window; sits just above the control hint.
 @export_range(0, 600, 1) var bottom_margin: int = 64:
 	set(value):
 		bottom_margin = value
@@ -35,21 +21,15 @@ const AutopilotScript := preload("res://scripts/auto_landing_controller.gd")
 @export var background_color: Color = Color(0.05, 0.06, 0.08, 0.78)
 @export var border_color: Color = Color(0.878431, 0.898039, 0.921569, 0.5)
 @export var text_color: Color = Color(1.0, 1.0, 1.0, 1.0)
-## Used for the offer, so it reads as something asking for an answer.
 @export var prompt_color: Color = Color(1.0, 0.847059, 0.360784, 1.0)
-## Used when a landing was stopped for a reason the player did not choose.
 @export var alert_color: Color = Color(1.0, 0.541176, 0.396078, 1.0)
 @export_range(8, 40, 1) var font_size: int = 18
 
-## Highest pad number a key exists for, matching the client's own cap and the
-## nine select_target_N actions the project declares.
+## Matches the client's cap and the nine select_target_N actions.
 const MAX_SELECTABLE := 9
 
-## Built per frame from the numbers actually on offer, so the line names the
-## keys that will work and no others. There is one approval path - press the
-## number beside the pad - including when only one pad is visible: a second,
-## number-free shortcut would be a way to start a landing without having said
-## which pad, which is the one thing selection exists to prevent.
+## Even with one pad in view the player presses its number. A number-free
+## shortcut would start a landing without saying which pad.
 const PROMPT_PREFIX := "Helipad detected — pick a pad to land on:"
 const CANCEL_HINT := "    [X] Cancel"
 
@@ -60,7 +40,6 @@ var _label: Label = null
 
 
 func _ready() -> void:
-	# The HUD must never eat clicks meant for anything underneath it.
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	_build()
@@ -115,26 +94,19 @@ func _process(_delta: float) -> void:
 	_resolve_autopilot()
 	if _autopilot == null:
 		return
-	# The offer follows the detection, which can appear and disappear without
-	# any state change to hang a signal on, so the line is re-derived each frame
-	# rather than only on a signal. How long a finished landing stays readable
-	# is the autopilot's own business, not this panel's.
+	# Offers come and go without a state change, so re-check every frame.
 	_refresh()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _autopilot == null or not event.is_pressed() or event.is_echo():
 		return
-	# A digit typed while the settings menu is open belongs to the menu, not to a
-	# landing the player cannot currently see being offered. The menu carries a
-	# numeric field, so this is not hypothetical.
+	# The menu has a numeric field, so digits typed there belong to it.
 	if _menu_is_open():
 		return
 	for number in range(1, MAX_SELECTABLE + 1):
 		if event.is_action_pressed("select_target_%d" % number):
-			# Handled whether or not the landing starts: the key belongs to this
-			# HUD either way, and a number for a pad that just left frame should
-			# do nothing rather than fall through to whatever else reads digits.
+			# Consume the key even if the pad just left the frame.
 			get_viewport().set_input_as_handled()
 			if _autopilot.select(number):
 				_refresh()
@@ -145,7 +117,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			_refresh()
 
 
-## True while the settings menu is covering the screen.
 func _menu_is_open() -> bool:
 	if settings_menu_path == NodePath():
 		return false
@@ -153,9 +124,7 @@ func _menu_is_open() -> bool:
 	return menu != null and menu.has_method("is_open") and bool(menu.call("is_open"))
 
 
-## The line the player should be reading right now, and the colour it is in.
-## Returns an empty string when the HUD has nothing to say, which is what hides
-## the panel entirely rather than leaving an empty box on screen.
+## What the player should read right now. Empty hides the whole panel.
 func current_line() -> String:
 	if _autopilot == null:
 		return ""

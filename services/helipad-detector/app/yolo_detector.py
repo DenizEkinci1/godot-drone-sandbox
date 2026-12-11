@@ -1,24 +1,17 @@
-"""YOLOv8 detection backend (ultralytics), selectable alongside the classical
-red-and-white marker pipeline in detector.py.
+"""YOLOv8 detection backend (ultralytics), the alternative to detector.py.
 
-Two things this module produces from one inference call:
+One inference call gives two things:
 
-1. ``detections`` - every object the model found, with its own class name,
-   confidence and box. This is what makes a stock pretrained model (which has
-   never seen a helipad) immediately useful: it can already point out cars,
-   people, and other COCO classes on a real photo.
-2. A target-class-specific ``found``/``box``/``confidence`` summary, kept in
-   the exact shape the classical backend already returns, computed by
-   filtering ``detections`` down to whichever class name is configured as
-   ``target_class_name`` (default ``"helipad"``) and keeping the strongest
-   match. Against the stock model this is always ``found=False``, because no
-   COCO class is called "helipad" - that becomes meaningful once someone
-   fine-tunes a model with that class, which is what this task's README guide
-   documents.
+1. ``detections``: every object the model found, with its class name,
+   confidence and box. A stock COCO model has never seen a helipad, but it
+   can still point out cars, people and so on.
+2. ``found``/``box``/``confidence`` for the strongest object of
+   ``target_class_name`` (default ``"helipad"``), in the same shape as the
+   classical backend. With the stock model this is always ``found=False``
+   until a model is fine-tuned with a helipad class (see the README).
 
-The model is loaded once and cached by model_path rather than once per
-request: constructing a YOLO object parses and validates the whole network,
-which costs far more than a single inference call.
+The model is loaded once and cached by model_path; building a YOLO object
+costs far more than one inference.
 """
 
 from __future__ import annotations
@@ -31,42 +24,32 @@ from .detector import BoundingBox, DetectorSettings, decode_image
 
 
 class ModelLoadError(RuntimeError):
-    """Raised when the configured YOLO model cannot be loaded.
+    """Raised when the configured YOLO model can't be loaded.
 
-    Deliberately distinct from a per-request detection failure: callers are
-    expected to load the model once at process startup (see main.py) so a bad
-    model_path fails the service fast, before it ever accepts a request,
-    rather than failing confusingly on whichever request happens to be first.
+    main.py loads the model at startup, so a bad model_path stops the service
+    before it accepts any request.
     """
 
 
 @dataclass(frozen=True)
 class YoloDetectorSettings:
-    """Every YOLO-backend tunable in one place, mirroring DetectorSettings'
-    own "every tunable in one place" convention for the classical backend."""
+    """All YOLO backend tuning in one place."""
 
-    #: A bare ultralytics model name (auto-downloaded and cached by the
-    #: library itself) or a path to a local/fine-tuned .pt weights file.
+    # A model name (downloaded and cached by ultralytics) or a path to a .pt
+    # file, fine-tuned or not.
     model_path: str = "yolov8n.pt"
-    #: Below this confidence, ultralytics itself discards a candidate box -
-    #: matches the library's own documented default.
+    # ultralytics' own default.
     confidence_threshold: float = 0.25
-    #: Which class name in the model's own class list counts as "the
-    #: thing this service reports through found/box/confidence".
+    # The class reported through found/box/confidence.
     target_class_name: str = "helipad"
-    #: Reuses the classical backend's own upload-safety defaults; decode_image
-    #: only reads these two attributes, so this dataclass satisfies its
-    #: duck-typed settings parameter without importing DetectorSettings at
-    #: every call site.
+    # Same upload limits as the classical backend; decode_image reads these.
     max_upload_bytes: int = 8 * 1024 * 1024
     max_decoded_pixels: int = 40_000_000
 
     def __post_init__(self) -> None:
         problems: list[str] = []
-        # Stripped for the same reason, and before the emptiness test for the
-        # same reason: load_model uses model_path as both the cache key and the
-        # path handed to YOLO(), so a padded value would miss the cache and be
-        # passed through to the loader with its padding intact.
+        # Strip before checking: model_path is also the cache key. The
+        # dataclass is frozen, hence object.__setattr__.
         object.__setattr__(self, "model_path", self.model_path.strip())
         if not self.model_path:
             problems.append("model_path must not be empty")
@@ -74,22 +57,8 @@ class YoloDetectorSettings:
             problems.append(
                 f"confidence_threshold must be within 0..1, got {self.confidence_threshold}"
             )
-        # Normalised, not just validated. Stripping to decide "is it empty?" and
-        # then matching on the raw string means YOLO_TARGET_CLASS_NAME="bus " -
-        # one trailing space from a .env, a compose file or an export - passes
-        # this validation, is declared on the wire, and matches no class in the
-        # model's vocabulary, so the service answers found=false for every frame
-        # forever while looking correctly configured. object.__setattr__ because
-        # this dataclass is frozen.
-        #
-        # This closes the PADDED case and nothing else. It is deliberately not
-        # the general claim an earlier version of this comment made ("either it
-        # works or it is refused"): a typo like "buss", a case variant like
-        # "Bus", or a class from another model's label set all pass here and
-        # would still match nothing forever. That case cannot be decided from
-        # this dataclass, because it needs the loaded model's vocabulary; it is
-        # decided by assert_target_in_vocabulary below, at the same eager-load
-        # point where a bad model_path already fails the service closed.
+        # Strip so "bus " from an .env file still matches "bus". Names the
+        # model doesn't know are caught by assert_target_in_vocabulary.
         object.__setattr__(self, "target_class_name", self.target_class_name.strip())
         if not self.target_class_name:
             problems.append("target_class_name must not be empty")
@@ -103,7 +72,7 @@ class YoloDetectorSettings:
 
 @dataclass(frozen=True)
 class DetectedObject:
-    """One YOLO detection: whatever class name the model itself reports."""
+    """One YOLO detection, under the class name the model reports."""
 
     class_name: str
     confidence: float
@@ -119,10 +88,7 @@ class DetectedObject:
 
 @dataclass(frozen=True)
 class YoloDetection:
-    """found/box/confidence match the classical Detection's shape exactly, so
-    main.py can build the same response fields from either backend; detections
-    is the additive field this backend introduced - the classical backend now
-    fills the same shape, so a consumer reads one response either way."""
+    """Result in the same shape as the classical Detection, plus detections."""
 
     found: bool
     box: BoundingBox | None
@@ -142,14 +108,11 @@ _model_cache: dict[str, object] = {}
 
 
 def load_model(settings: YoloDetectorSettings) -> object:
-    """Loads (and caches, by model_path) the configured YOLO model.
+    """Load the configured YOLO model, cached by model_path.
 
-    Raises ModelLoadError for anything that goes wrong: ultralytics missing,
-    the weights file absent/corrupt, or a failed auto-download. The except
-    clause below is deliberately broad - ultralytics does not document a
-    single stable exception type for "could not load this model", and every
-    failure here must become one typed, catchable error rather than an
-    assortment of third-party exception classes leaking into this service.
+    Any failure (ultralytics missing, bad or missing weights, a failed
+    download) becomes ModelLoadError. ultralytics has no single exception type
+    for this, hence the broad except.
     """
     cached = _model_cache.get(settings.model_path)
     if cached is not None:
@@ -169,22 +132,11 @@ def load_model(settings: YoloDetectorSettings) -> object:
 
 
 def assert_target_in_vocabulary(model: object, settings: YoloDetectorSettings) -> None:
-    """Refuses a target class the loaded model cannot ever report.
+    """Refuse a target class the loaded model can never report.
 
-    detect_objects matches `item.class_name == settings.target_class_name`
-    against the model's own names, so a target absent from that vocabulary makes
-    the service answer found=false for every frame forever while looking
-    correctly configured - a typo, a case variant, or a label from a different
-    model's set. The information to catch it is already in hand at startup,
-    because main.py loads the model eagerly precisely so a misconfiguration
-    fails the process closed rather than surfacing on whichever request happens
-    to be first. This puts the target class under that same rule.
-
-    A model that does not expose `names` is left alone rather than refused: the
-    check exists to catch an operator's typo against a known vocabulary, not to
-    reject model shapes this service has not seen. That case is reported in the
-    raised message only when the vocabulary IS readable and the target is not in
-    it, so a silent skip cannot be mistaken for a pass.
+    A typo or a label from another model would otherwise give found=false on
+    every frame while looking correctly configured. A model without a readable
+    `names` list is let through.
     """
 
     names = getattr(model, "names", None)
@@ -206,12 +158,9 @@ def assert_target_in_vocabulary(model: object, settings: YoloDetectorSettings) -
 
 
 def detect_objects(image_bytes: bytes, settings: YoloDetectorSettings) -> YoloDetection:
-    """Runs real YOLOv8 inference on the uploaded image.
+    """Run YOLOv8 on the uploaded image.
 
-    Raises ImageDecodeError (from decode_image) on bytes that are not a
-    decodable PNG/JPEG within the configured size bounds - the same error the
-    classical backend raises for the same problem, so main.py's existing
-    error handling covers both backends without change.
+    Raises the same ImageDecodeError as the classical backend for bad input.
     """
     image = decode_image(image_bytes, settings)  # type: ignore[arg-type]
     model = load_model(settings)

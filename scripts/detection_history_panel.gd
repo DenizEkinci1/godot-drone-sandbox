@@ -1,27 +1,13 @@
 class_name DetectionHistoryPanel
 extends Control
-##
-## Shows DetectionHistory's entries as a simple list on the HUD.
-##
-## Rendering only. It holds no history of its own and decides nothing about what
-## counts as a sighting; it redraws from the history whenever that changes.
-##
-## Rows are recycled rather than rebuilt. The history is capped, so the number
-## of rows needed has a fixed maximum, and creating and freeing Labels several
-## times a second for the length of a ten-minute session is exactly the kind of
-## churn the fourth requirement of this task has to rule out.
-##
-## Placed under the FPV panel on the right, clear of the speed readout at the
-## top left and the control hint at the bottom left. It hides itself when the
-## window is too short to hold it there, the same way FpvPanel does, rather than
-## overlapping something else.
+## Shows DetectionHistory as a list under the FPV panel. It only renders; the
+## history decides what counts as a sighting. Like FpvPanel, it hides when the
+## window is too small to fit it without overlapping the rest of the HUD.
 
-## The DetectionHistory this panel renders.
 @export var detection_history_path: NodePath
 
-## Distance from the top-right corner, in pixels. The default clears the FPV
-## panel above it, which is 480x270 plus a 2px border at a (20, 16) margin -
-## so it ends at y = 16 + 274 = 290 and this panel starts below that.
+## From the top-right corner. y = 298 clears the FPV panel above it (16 px
+## margin + 270 px panel + 2 px border on each side, plus a gap).
 @export var panel_margin: Vector2i = Vector2i(20, 298):
 	set(value):
 		panel_margin = value
@@ -32,8 +18,7 @@ extends Control
 		panel_size = Vector2i(maxi(1, value.x), maxi(1, value.y))
 		_apply_layout()
 
-## Width kept clear on the left for the rest of the HUD, matching FpvPanel's own
-## reserve so the two hide under the same conditions.
+## Same reserve as FpvPanel, so both hide under the same conditions.
 @export_range(0, 2000, 1) var reserved_left_px: int = 340:
 	set(value):
 		reserved_left_px = value
@@ -81,8 +66,7 @@ func _resolve_history() -> void:
 	_history.connect("history_changed", _refresh)
 
 
-## The most recent entries, newest first, as the lines the panel shows. Exposed
-## so a test can assert what is on screen without scraping Labels.
+## Newest first, exactly as shown. Used by the tests.
 func get_visible_lines() -> Array[String]:
 	var lines: Array[String] = []
 	if _history == null:
@@ -90,7 +74,6 @@ func get_visible_lines() -> Array[String]:
 	var entries: Array = _history.call("get_entries")
 	var shown := mini(entries.size(), _max_visible_rows())
 	for index in range(shown):
-		# Newest first: the latest sighting is the one being looked for.
 		var entry = entries[entries.size() - 1 - index]
 		lines.append("%s  %s  %d%%" % [
 			entry.timestamp_text(), entry.target, entry.confidence_percent(),
@@ -151,8 +134,7 @@ func _build_ui() -> void:
 	_rows_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(_rows_box)
 
-	# Allocated once, up to what the panel can show. Recycling these is what
-	# keeps a long session from churning Labels.
+	# Rows are created once and reused, so a long session doesn't churn Labels.
 	for i in range(_max_visible_rows()):
 		var row := _styled_label("", row_font_size, text_color)
 		row.visible = false
@@ -165,8 +147,6 @@ func _apply_layout() -> void:
 	anchor_right = 1.0
 	anchor_top = 0.0
 	anchor_bottom = 0.0
-	# Hidden rather than drawn over the rest of the HUD when there is no room,
-	# matching what FpvPanel does above it.
 	var screen := get_viewport_rect().size
 	var available := screen.x - float(reserved_left_px) - float(panel_margin.x)
 	var fits := (
@@ -182,8 +162,6 @@ func _apply_layout() -> void:
 	offset_bottom = float(panel_margin.y) + float(panel_size.y)
 
 
-## Redraws from the history. Rows already allocated are reused; only their text
-## and visibility change, so nothing is created or freed per update.
 func _refresh() -> void:
 	var lines := get_visible_lines()
 	if _empty != null:
@@ -198,7 +176,5 @@ func _refresh() -> void:
 			row.visible = false
 
 
-## Screen rectangle the panel occupies. Exposed so the windowed scenario can
-## assert it does not overlap the rest of the HUD.
 func get_panel_rect() -> Rect2:
 	return Rect2(global_position, size)

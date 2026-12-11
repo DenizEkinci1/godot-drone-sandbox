@@ -1,54 +1,25 @@
 class_name DetectionHistory
 extends Node
-##
-## The record of what was detected and when.
-##
-## Sole authority on two things: what counts as one detection, and how many are
-## kept. The panel only renders what this exposes.
-##
-## Detections arrive as a poll result several times a second, so recording one
-## entry per result would be the wrong unit twice over. It would fill the list
-## with dozens of rows describing a single helipad the drone never lost sight
-## of, and at three polls a second it would grow without bound - which is the
-## memory leak the fourth requirement of this task forbids. So the unit here is
-## the EPISODE: a run of consecutive hits is one entry, opened by the first hit
-## and closed when the target is lost. Seeing the same target again after losing
-## it is a new episode, because that is a second sighting rather than more of
-## the first.
-##
-## An episode stays open while hits keep arriving and records the strongest
-## confidence seen during it, so the entry reports the best look the drone got
-## rather than whichever frame happened to be last.
-##
-## Losing the downlink closes an episode too. A blackout means the picture
-## stopped arriving, so whatever was being tracked is no longer being seen;
-## leaving the episode open across it would merge two separate sightings into
-## one and attribute the gap to a detection that was not happening.
+## Log of when a helipad was in view. One entry per sighting: a run of hits is
+## one entry that records the best confidence, and it closes when the pad is
+## lost or the downlink drops. Polls arrive several times a second, so one
+## entry per poll would flood the list.
 
-## The detection client whose outcomes are recorded.
 @export var detection_client_path: NodePath
 
-## How many entries are retained. The oldest is dropped first once full, so the
-## list has a fixed maximum footprint however long the session runs.
+## Oldest entries are dropped first, so memory use is bounded.
 @export_range(1, 500, 1) var capacity: int = 50:
 	set(value):
 		capacity = maxi(1, value)
 		_trim()
 		history_changed.emit()
 
-## Name recorded for what the detector reports. The service reports a helipad
-## and nothing else, so this is one value rather than a class list; it exists so
-## the label is not hard-coded into the panel.
+## Label stored with each entry. The service only reports helipads.
 @export var target_name: String = "PAD"
 
-## Emitted whenever the list changes: a new episode, an updated one, or a trim.
 signal history_changed()
 
-## One recorded sighting.
-##
-## started_seconds is mission-elapsed rather than wall-clock: the player cares
-## where in this flight it happened, and a wall clock would also make the
-## panel's contents differ between two otherwise identical runs.
+## Times are seconds since the scene started, not wall-clock time.
 class Entry:
 	var target: String
 	var started_seconds: float
@@ -65,7 +36,6 @@ class Entry:
 		best_confidence = confidence
 		hit_count = 1
 
-	## Mission-elapsed start time as mm:ss, which is the form the panel shows.
 	func timestamp_text() -> String:
 		var total := int(floor(started_seconds))
 		return "%02d:%02d" % [total / 60, total % 60]
@@ -85,9 +55,6 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	# The clock this node stamps entries with. Driven from _process rather than
-	# read from Time so that it measures time this scene has actually been
-	# running, which is what "when in the flight" means.
 	_elapsed_seconds += delta
 
 
@@ -96,8 +63,6 @@ func _resolve_client() -> void:
 		push_warning("DetectionHistory has no detection_client_path; nothing will be recorded.")
 		return
 	var candidate := get_node_or_null(detection_client_path)
-	# Shape-checked like every other cross-node reference in this project: the
-	# global class registry is not built for a plain --script run.
 	if candidate == null or not candidate.has_signal("detections_updated"):
 		push_warning(
 			"DetectionHistory cannot use detection_client_path \"%s\" " % detection_client_path
@@ -109,13 +74,11 @@ func _resolve_client() -> void:
 	_client.connect("detection_unreachable", _on_detection_unreachable)
 
 
-## Mission-elapsed seconds since this node started running.
 func get_elapsed_seconds() -> float:
 	return _elapsed_seconds
 
 
-## The recorded entries, oldest first. The array itself is a copy, so a caller
-## cannot reorder or extend the history by holding onto it.
+## Oldest first. Returns a copy.
 func get_entries() -> Array[Entry]:
 	return _entries.duplicate()
 
@@ -124,8 +87,6 @@ func get_entry_count() -> int:
 	return _entries.size()
 
 
-## True while a sighting is still in progress. Exposed so a test can tell an
-## open episode from a closed one without reaching into private state.
 func has_open_episode() -> bool:
 	return _open_entry != null
 
@@ -136,14 +97,8 @@ func clear() -> void:
 	history_changed.emit()
 
 
-## An episode is "at least one pad in frame", not "this particular pad".
-##
-## Deliberately aggregate. The panel is a log of when the drone was looking at
-## something, and splitting it per number would make the numbers - which are a
-## momentary handle for the selection keys, reused as pads come and go - into
-## historical identities they were never meant to be. The strongest confidence
-## in the frame is the one recorded, which is the same "best look the drone got"
-## rule the single-target version used.
+## A sighting means "some pad in frame", not one pad: pad numbers are reused,
+## so they make poor history keys.
 func _on_detections_updated(detections: Array) -> void:
 	if detections.is_empty():
 		_close_episode()
@@ -152,7 +107,7 @@ func _on_detections_updated(detections: Array) -> void:
 	for detection in detections:
 		confidence = maxf(confidence, float(detection.confidence))
 	if _open_entry != null:
-		# Still the same sighting: extend it rather than recording it twice.
+		# Same sighting: extend the open entry.
 		_open_entry.last_seen_seconds = _elapsed_seconds
 		_open_entry.best_confidence = maxf(_open_entry.best_confidence, confidence)
 		_open_entry.hit_count += 1
@@ -165,9 +120,6 @@ func _on_detections_updated(detections: Array) -> void:
 
 
 func _on_detection_unreachable(_reason: String) -> void:
-	# The downlink stopped, so the target is no longer being seen. Closing here
-	# keeps a sighting before the blackout and one after it as two entries
-	# rather than one that claims to span a gap nothing was observed in.
 	_close_episode()
 
 
@@ -178,13 +130,8 @@ func _close_episode() -> void:
 	history_changed.emit()
 
 
-## Drops from the front, which is the oldest sighting.
-##
-## The open episode is never at risk here: a new entry is only appended while no
-## episode is open, so the open one is always the newest, and capacity cannot go
-## below one. That is why there is no "was the dropped entry the open one" guard
-## - it would be unreachable, and an unreachable guard is a claim a later reader
-## would trust.
+## Drops the oldest entry. The open entry is always the newest, so it is never
+## the one dropped.
 func _trim() -> void:
 	while _entries.size() > capacity:
 		_entries.remove_at(0)

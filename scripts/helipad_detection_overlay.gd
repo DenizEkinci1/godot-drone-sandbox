@@ -1,29 +1,17 @@
 class_name HelipadDetectionOverlay
 extends Control
+## Draws the detection results over the FPV panel: a box per pad labelled with
+## its number and confidence, or "No signal" when the service can't be
+## reached. The client assigns the numbers; this only draws them.
 ##
-## Draws HelipadDetectionClient's results on top of the FPV panel: one outlined
-## box per detected pad, each labelled with the number the player presses to
-## land at it and how sure the detector is, or a "No signal" status label when
-## the service is unreachable. Nothing here decides anything - not even which
-## number a box carries, which the client assigns and this only renders - it
-## turns the client's signals into pixels, mapped from the rig's fpv_resolution
-## pixel space into the panel's actual on-screen sub-rect, which can be
-## smaller than the panel itself, letterboxed, whenever FpvPanel.panel_size
-## and FpvCameraRig.fpv_resolution have different aspect ratios (FpvPanel's
-## Feed uses STRETCH_KEEP_ASPECT_CENTERED).
-##
-## Reads FpvPanel and FpvCameraRig through their existing public API only;
-## neither is modified by this task.
+## Boxes arrive in fpv_resolution pixels and are mapped into the feed's
+## on-screen area, which is letterboxed when the panel and the feed have
+## different aspect ratios.
 
-## The FpvPanel this overlay tracks and draws on top of.
 @export var fpv_panel_path: NodePath
-## The HelipadDetectionClient this overlay listens to.
 @export var detection_client_path: NodePath
 
-## Point size of the per-box number label. Sized for the enlarged 480x270
-## feed: at the old 320x180 size the default theme size was already close to
-## the smallest legible against a moving picture, and the boxes are now half
-## again as far apart, so the label grew with them.
+## Sized for the 480x270 panel.
 @export_range(8, 40, 1) var label_font_size: int = 18
 
 @export var box_color: Color = Color(1.0, 0.290196, 0.290196, 0.95)
@@ -34,15 +22,11 @@ extends Control
 const FPV_RIG_GROUP := &"fpv_rig"
 const UNREACHABLE_TEXT := "No signal"
 const LABEL_GAP := 4.0
-## Number meaning "visible but not selectable", matching the client's own.
 const NO_NUMBER := 0
 
 enum State { CLEAR, HIT, UNREACHABLE }
 
-## One label per box, created on demand and reused. Labels are hidden rather
-## than freed when the count drops, because the count changes several times a
-## second as pads enter and leave frame and churning Nodes at that rate is the
-## kind of allocation the soak gate exists to catch.
+# One label per box, created as needed and hidden (not freed) when unused.
 var _hit_labels: Array[Label] = []
 @onready var _status_label: Label = Label.new()
 
@@ -51,7 +35,6 @@ var _client: Node = null
 var _rig: Node = null
 
 var _state: int = State.CLEAR
-## The current set, exactly as the client published it.
 var _detections: Array = []
 
 
@@ -88,9 +71,8 @@ func _process(_delta: float) -> void:
 	if _rig == null:
 		_rig = get_tree().get_first_node_in_group(FPV_RIG_GROUP)
 	if _panel != null:
-		# The panel can appear or resize independently of a viewport-size
-		# event (its own layout only re-runs on that signal or an @export
-		# change), so this stays cheap but current every frame until resolved.
+		# The panel can resize without a viewport event, so sync every frame
+		# until set up.
 		_sync_to_panel()
 	if _rig != null and _panel != null:
 		set_process(false)
@@ -120,10 +102,7 @@ func _on_detections_updated(detections: Array) -> void:
 
 func _on_detection_unreachable(_reason: String) -> void:
 	_state = State.UNREACHABLE
-	# The set is dropped, not just hidden. An unreachable service means the last
-	# answer describes a picture that is no longer arriving, and leaving the
-	# boxes in place would have the player pressing a number for a pad the
-	# drone may no longer be looking at.
+	# Drop the old boxes: they describe a picture that is no longer arriving.
 	_detections = []
 	_sync_hit_labels()
 	_status_label.visible = true
@@ -131,7 +110,6 @@ func _on_detection_unreachable(_reason: String) -> void:
 	queue_redraw()
 
 
-## Grows the label pool to fit the current set and hides the rest.
 func _sync_hit_labels() -> void:
 	while _hit_labels.size() < _detections.size():
 		var label := Label.new()
@@ -149,11 +127,7 @@ func _sync_hit_labels() -> void:
 		label.visible = _state == State.HIT
 
 
-## What one box says: its number, then how sure the detector is.
-##
-## The number leads because it is what the player acts on - it is the key they
-## press. A pad past the ninth carries no number and says so by showing only a
-## confidence, rather than borrowing a number that belongs to another pad.
+## "2 · 87%", or just "87%" for a pad without a number.
 func _label_text(detection: Variant) -> String:
 	var percent := int(round(float(detection.confidence) * 100.0))
 	if int(detection.number) == NO_NUMBER:
@@ -168,16 +142,8 @@ func _layout_status_label() -> void:
 	_status_label.position = (size - label_size) / 2.0
 
 
-## Maps a box in the rig's fpv_resolution pixel space into this overlay's local
-## coordinates, accounting for FpvPanel.Feed's STRETCH_KEEP_ASPECT_CENTERED
-## letterboxing whenever fpv_resolution and panel_size differ in aspect ratio.
-## Falls back to the panel's own panel_size (a 1:1 assumption) if the rig has
-## not resolved yet, which only ever undershoots a genuine mismatch rather
-## than drawing something wildly wrong.
-##
-## Every box goes through this one mapping. Numbers are drawn from the boxes
-## this returns, so a second mapping would be a way for a number to end up
-## beside a box other than its own.
+## Maps a box from fpv_resolution pixels into this control, including the
+## letterbox offset. Every box and label goes through here.
 func _box_in_local_space(box_image_space: Rect2i) -> Rect2:
 	if _panel == null:
 		return Rect2()
@@ -211,12 +177,7 @@ func _draw() -> void:
 			_place_label(_hit_labels[index], box)
 
 
-## Puts one label beside its own box.
-##
-## Prefer just above the box; when the box sits near the panel's own top edge
-## (which the label's own height can still overflow even with a maxf(0.0, ...)
-## clamp), drop it just below the box instead rather than crowding or
-## overlapping the panel border.
+## Above the box, or below it when there is no room at the top.
 func _place_label(label: Label, box: Rect2) -> void:
 	var label_height: float = label.get_minimum_size().y
 	var above_top := box.position.y - LABEL_GAP - label_height

@@ -1,9 +1,6 @@
 extends CanvasLayer
-##
-## Minimal flight readout: ground speed, altitude and a one-line control hint.
-##
-## The HUD only reports. Every number comes from the drone controller, which
-## stays the single authority over the flight state.
+## Speed and altitude readout plus the control hint. Values come from the
+## drone controller.
 
 const CONTROL_HINT := "W A S D  move     Q / E  climb / descend     Shift  boost     Mouse  look     R  reset to helipad     L  LiDAR scan     O  test obstacle     Esc  free the cursor"
 
@@ -26,8 +23,7 @@ func _process(_delta: float) -> void:
 	_readout.text = get_readout_text()
 
 
-## The readout as it appears on screen. Exposed so the engine-driven scenario can
-## compare it against the controller instead of scraping a private node.
+## The readout as shown on screen. Used by the tests.
 func get_readout_text() -> String:
 	if _drone == null:
 		return ""

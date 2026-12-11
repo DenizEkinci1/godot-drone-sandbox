@@ -1,50 +1,12 @@
 class_name LidarOverlay
 extends Node3D
-##
-## Runs the detector on each finished scan, keeps the result, and draws
-## one wireframe box per object in the world.
-##
-## It is the holder as well as the 3D renderer, the way DetectionHistory holds
-## sightings that DetectionHistoryPanel only draws: lidar_panel.gd reads its
-## clusters rather than detecting again, so the list on the HUD and the boxes in
-## the world can never disagree about what was found.
-##
-## Detection runs on a WorkerThreadPool thread, not in the frame. The first
-## version ran it synchronously inside the physics step the scan finished in,
-## and that frame paid for the slice AND the whole detection: an independent
-## review measured 11.05 ms for it while scanning continuously, and the
-## discovery that followed measured the worst LiDAR frame at 7.1-9.1 ms
-## synchronous against 2.7-4.6 ms on a worker (records 32-35, real window).
-## The pattern is fpv_camera_rig.gd's PNG encode: the result is written under a
-## mutex, the main thread collects it on a later physics frame, and the task is
-## reaped with wait_for_task_completion so its record - and the cloud bound into
-## it - is not held for the life of the run.
-##
-## One scan's cloud may wait while a detection is running, and only one: a
-## newer cloud replaces it. The work therefore cannot queue up faster than it
-## drains, and the scan that finished LAST is always the one detected last, so
-## the boxes left on screen when scanning stops describe the final scan rather
-## than the one before it.
-##
-## Redrawn once per detection, not once per frame. The cluster set only changes
-## when a detection lands - about every six frames while scanning, and never
-## while idle - so rebuilding the line mesh on a frame timer would be work with
-## nothing to show for it.
-##
-## The boxes are drawn with ImmediateMesh lines and an unshaded material, so
-## they read the same against a bright roof and a dark wall and cost no lighting
-## work. A box whose depth is zero - which is what an axis-aligned building face
-## honestly measures, since the rays that sampled it are coplanar - draws as a
-## flat rectangle rather than being padded out to look solid.
-##
-## The detector's tuning lives in lidar_cluster_detector.gd and nowhere else;
-## each detection makes a fresh detector with those values. A fresh one per
-## task also means no detector state is ever shared between threads.
+## Runs LidarClusterDetector on each finished scan on a worker thread, keeps the
+## result and draws a wireframe box per object. LidarPanel reads the same
+## result. Only the newest waiting cloud is kept.
 
-## Emitted after a detection has landed, so the panel can redraw.
+## Emitted when a detection lands.
 signal detection_updated
 
-## The sensor to listen to.
 @export var sensor_path: NodePath
 
 @export var box_color: Color = Color(0.35, 0.85, 1.0, 0.9)
@@ -83,14 +45,13 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	# Leaving the tree with a task in flight would strand its record and the
-	# cloud bound into it.
+	# Don't leave a task (and its cloud) behind.
 	if _task_id != -1:
 		WorkerThreadPool.wait_for_task_completion(_task_id)
 		_task_id = -1
 
 
-## The objects found in the most recent detection, nearest first.
+## Nearest first.
 func get_clusters() -> Array:
 	return _clusters
 
@@ -99,37 +60,31 @@ func get_last_cloud_size() -> int:
 	return _last_cloud_size
 
 
-## Microseconds the last detect() took on its worker. This is NOT a frame cost
-## - it runs off the main thread; get_last_reap_cost() is the part that is.
+## Time spent on the worker, not on the main thread. See get_last_reap_cost().
 func get_last_detect_usec() -> int:
 	return _last_detect_usec
 
 
-## Whether the last detection really ran off the main thread. Read by the gate,
-## so "detection runs outside the frame" is measured rather than assumed.
+## Used by the tests to check detection really ran on a worker.
 func get_last_detect_off_main_thread() -> bool:
 	return _last_detect_off_main_thread
 
 
-## What collecting a finished detection cost the main thread - taking the result,
-## rebuilding the boxes, and the panel's redraw that the signal triggers - and
-## the physics frame it was paid in. Zero on frames with nothing to collect.
+## Main-thread cost of collecting a result (including the panel redraw) and the
+## physics frame it happened in.
 func get_last_reap_cost() -> Dictionary:
 	return {"microseconds": _last_reap_usec, "frame": _last_reap_frame}
 
 
-## Detections that have landed since the start.
 func get_detection_count() -> int:
 	return _detections
 
 
-## Clouds that waited for a running detection and were replaced by a newer one
-## before it finished.
+## Waiting clouds replaced by a newer one before they were processed.
 func get_replaced_cloud_count() -> int:
 	return _replaced_clouds
 
 
-## True while a detection is running or a cloud is waiting for one.
 func is_detecting() -> bool:
 	return _task_id != -1 or _has_waiting_cloud
 
@@ -146,8 +101,8 @@ func get_ground_point_count() -> int:
 	return _ground_points
 
 
-## Forget the last result and erase the boxes. A detection still running is
-## waited out and discarded, so it cannot repaint what was just cleared.
+## Drops the result and the boxes. A running detection is waited out and
+## discarded.
 func clear() -> void:
 	if _task_id != -1:
 		WorkerThreadPool.wait_for_task_completion(_task_id)
@@ -194,9 +149,7 @@ func _physics_process(_delta: float) -> void:
 
 
 func _on_scan_completed(points: PackedVector3Array) -> void:
-	# Distances are measured from where the rays were cast - the camera lens -
-	# not from this sensor node, which sits at the hull centre about half a
-	# metre behind it.
+	# Measure from the camera lens, where the rays started.
 	var origin := global_transform.origin
 	if is_instance_valid(_sensor) and _sensor.has_method("get_last_scan_origin"):
 		origin = _sensor.call("get_last_scan_origin")
@@ -214,8 +167,7 @@ func _start_detection(points: PackedVector3Array, origin: Vector3) -> void:
 	_task_id = WorkerThreadPool.add_task(_detect_on_worker.bind(points, origin))
 
 
-## Runs on a worker thread. Touches nothing of this node but the mutex-guarded
-## result: the detector is made here, used here and dropped here.
+## Worker thread. Only touches the mutex-guarded result.
 func _detect_on_worker(points: PackedVector3Array, origin: Vector3) -> void:
 	var started := Time.get_ticks_usec()
 	var detector = DetectorScript.new()
@@ -245,8 +197,7 @@ func _build_mesh() -> void:
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.disable_receive_shadows = true
 	_mesh_instance.material_override = material
-	# Lines are drawn in world space, so the instance must not add a transform
-	# of its own on top of the vertices.
+	# Vertices are already in world space.
 	_mesh_instance.top_level = true
 	add_child(_mesh_instance)
 
@@ -263,7 +214,6 @@ func _redraw() -> void:
 	_mesh.surface_end()
 
 
-## The twelve edges of one box.
 func _add_box_edges(box: AABB) -> void:
 	var low := box.position
 	var high := box.position + box.size

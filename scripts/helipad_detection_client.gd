@@ -1,89 +1,46 @@
 class_name HelipadDetectionClient
 extends Node
-##
-## Polls the FPV rig's latest captured frame and sends it to the local
-## helipad-detector Python service over real HTTP.
-##
-## This node only fetches, classifies and tracks; it never draws anything. The
-## result is published as one of two signals - detections_updated carrying the
-## whole current set, or detection_unreachable - and HelipadDetectionOverlay is
-## the only thing that turns those into pixels. Nothing here touches
-## FpvCameraRig's capture cadence or FpvPanel's layout; both are read through
-## their existing public API only.
-##
-## Tracking lives here rather than in a sibling node because the grace period a
-## number survives on is defined against the poll cadence, and this node is what
-## owns that cadence. Numbers are the player's handle on a pad: they press one
-## to land at it, so a number that moved between polls would land the drone at
-## the wrong pad.
-##
-## Every distinct HTTPRequest failure - cannot connect, cannot resolve, a
-## connection error, a timeout, an HTTP error status, or a response body that
-## does not parse as the expected JSON shape - is folded into the same
-## "unreachable" outcome, because a player-facing HUD only needs to know
-## "no usable answer right now", and treating every non-success path the same
-## way is what keeps a single bug in one branch from ever reaching a crash.
+## Sends the FPV rig's latest frame to the local helipad-detector service and
+## publishes the result. It also numbers the pads and keeps each number on its
+## pad between polls. Every kind of failure becomes one "unreachable" outcome.
 
-## Base URL of the detection service. Matches services/helipad-detector's own
-## documented default; not runtime-configurable by design (see task exclusions).
+## The service's default address.
 @export var service_base_url: String = "http://127.0.0.1:8000"
 
-## Seconds between two polls. ~300ms per the task's own request; kept well
-## inside the rig's own 2-5 fps capture cadence, so most polls see a fresh frame.
+## Seconds between polls. The settings menu can change this.
 @export_range(0.05, 5.0, 0.05) var poll_interval_seconds: float = 0.3:
 	set(value):
 		poll_interval_seconds = maxf(0.05, value)
 		if _timer != null:
 			_timer.wait_time = poll_interval_seconds
 
-## How long one request may take before HTTPRequest reports RESULT_TIMEOUT.
+## Seconds before a request counts as timed out.
 @export_range(0.1, 30.0, 0.1) var request_timeout_seconds: float = 1.5:
 	set(value):
 		request_timeout_seconds = maxf(0.1, value)
 		if _http != null:
 			_http.timeout = request_timeout_seconds
 
-## When false, polling stops entirely (Timer paused) regardless of visibility.
 @export var polling_enabled: bool = true:
 	set(value):
 		polling_enabled = value
 		_apply_timer_paused_state()
 
-## The Control whose visibility gates polling - FpvPanel hides itself on a
-## narrow window, and there is nothing useful to fetch for a panel nobody can
-## see. Left unset, polling is never paused by visibility.
+## Polling stops while this Control (the FPV panel) is hidden.
 @export var visibility_source_path: NodePath
 
-## Floor on how long a number and its identity survive without being reported.
-##
-## Defaults above AutoLandingController.detection_timeout_seconds (3.0 s) on
-## purpose: a landing waits that long for its pad before giving up, and if the
-## identity it is holding expires first, a pad that merely blinked comes back as
-## a different pad and the landing aborts with the pad in plain view. Nothing
-## reads this across nodes - tests/static_check.gd asserts the relationship on
-## the shipped scene instead, so changing either number fails a gate rather than
-## quietly reopening the gap.
-##
-## The value actually used is get_number_grace_seconds(), which never falls
-## below the current poll cadence - see there for why a fixed floor alone is
-## not enough.
+## How long a pad keeps its number after it stops being reported. Keep it above
+## AutoLandingController.detection_timeout_seconds (3.0 s), or a pad that
+## blinks during a landing comes back as a new pad. static_check enforces this.
+## See also get_number_grace_seconds().
 @export_range(0.0, 10.0, 0.05) var number_grace_seconds: float = 3.5
 
-## How far a box may move between polls and still be recognised as the same pad,
-## as a multiple of its own larger side.
-##
-## Expressed relative to the box rather than in absolute pixels because a pad
-## 40 m away is a handful of pixels wide and one 8 m away fills the frame: the
-## same absolute tolerance would be far too loose for the first and far too
-## tight for the second. Above this, a pad is treated as new and gets a new
-## number, which is the safe direction to fail - a renumbered pad is visible to
-## the player, whereas a number silently adopted by a different pad is not.
+## How far a box may move between polls and still be the same pad, as a
+## multiple of its larger side. Relative, because a far pad is a few pixels
+## wide and a near one fills the frame.
 @export_range(0.1, 10.0, 0.1) var match_radius_factor: float = 1.5
 
-## The FpvSignalLink whose blackout state gates polling. When the downlink is
-## down the drone is not sending usable pictures, so there is nothing to detect
-## in: polling stops until the link returns. Left unset, polling is never
-## paused by link state, which is how every pre-link caller still behaves.
+## Optional FpvSignalLink. Polling stops while the link is down.
 @export var link_source_path: NodePath
 
 const FPV_RIG_GROUP := &"fpv_rig"
@@ -91,50 +48,28 @@ const DETECT_PATH := "/detect"
 const FILE_FIELD_NAME := "file"
 const FILE_FIELD_FILENAME := "frame.png"
 
-## Numbers the player can actually press. A tenth simultaneous pad is still
-## reported and still drawn - it is simply not selectable, which is honest,
-## rather than being hidden or renumbering the nine that already have a number.
+## A tenth pad is still drawn, just without a number.
 const MAX_NUMBER := 9
 
-## Number meaning "visible but not selectable".
+## A pad that is shown but has no key.
 const NO_NUMBER := 0
 
-## Track id meaning "not tracked", which is what an unnumbered pad carries.
+## Track id of a pad without a number.
 const NO_TRACK := 0
 
-## Emitted on every usable answer with the WHOLE current set, which is empty
-## when the service responded normally and found nothing. One signal rather than
-## a hit/clear pair because a consumer needs the set, not an edge: with several
-## pads in frame, "one of them went away" is not something an edge can say.
-##
-## Each entry is a TrackedDetection. Boxes are in the rig's fpv_resolution pixel
-## space, not screen space - the overlay is responsible for mapping them.
+## Every usable answer, with the whole current set of TrackedDetection (empty if
+## nothing was found). Boxes are in fpv_resolution pixels, not screen pixels.
 signal detections_updated(detections: Array)
-## Emitted for every non-usable outcome: transport failure, timeout, an HTTP
-## error status, or a response body that does not match the expected shape.
+## Any answer that can't be used.
 signal detection_unreachable(reason: String)
 
-## One tracked detection: where it is, how sure the detector is, and which key
-## the player presses to select it.
 class TrackedDetection:
-	## In the rig's fpv_resolution pixel space, exactly as the service reported.
 	var box: Rect2i
 	var confidence: float
-	## 1..9, or NO_NUMBER when more than nine pads are in frame at once.
-	##
-	## This is a KEY, not an identity. It is deliberately small so the player can
-	## press it, which means it has to be reused: when a pad stops being reported
-	## for long enough, its number goes back in the pool and the next new pad
-	## takes it. Anything that must still mean "the same pad" a second later has
-	## to use track_id instead.
+	## The key to press, 1-9, or NO_NUMBER. Numbers are reused once a pad has
+	## been gone for a while; use track_id to follow one pad over time.
 	var number: int
-	## Identity. Monotonic within this client's lifetime and never reused, so an
-	## id belonging to a pad that has gone away is never handed to a later one.
-	## What this does NOT claim: a pad appearing close enough to a live track to
-	## match it by proximity inherits that track, and with it that id - which is
-	## the tracker doing its job, since two pads that close are not separable
-	## from detections alone. NO_TRACK when the pad is not tracked at all, which
-	## is the case past the ninth.
+	## Never reused while this client is alive.
 	var track_id: int
 
 	func _init(
@@ -146,13 +81,11 @@ class TrackedDetection:
 		number = assigned
 		track_id = id
 
-	## Centre in the same pixel space, which is what frames are matched on.
 	func centre() -> Vector2:
 		return Vector2(box.position) + Vector2(box.size) * 0.5
 
 
-## What a number is currently attached to. Kept for a short while after the pad
-## stops being reported, so a single missed poll does not renumber the frame.
+## Kept for a grace period, so one missed poll doesn't renumber the frame.
 class _Track:
 	var number: int
 	var track_id: int
@@ -175,20 +108,15 @@ class _Track:
 var _rig: Node = null
 var _visibility_source: Node = null
 var _link_source: Node = null
-## Set the moment a down-link is published by any route. Its only job is to stop
-## the one deferred initial publish from repeating an edge that already fired in
-## the same frame; it is never cleared, because that deferred call runs exactly
-## once and nothing reads the flag afterwards.
+# Stops the deferred initial publish from repeating a link-down that already
+# fired.
 var _published_link_state: bool = false
 var _request_in_flight: bool = false
 var _warned_about_missing_rig: bool = false
-## Counter folded into each request's boundary marker so two boundaries never
-## collide within this node's lifetime, which matters because a colliding
-## boundary embedded in the PNG bytes would corrupt the parse on the far end.
+# Makes every multipart boundary unique.
 var _boundary_counter: int = 0
-## Live number assignments, including ones inside their grace period.
 var _tracks: Array[_Track] = []
-## Next identity to hand out. Only ever increases, so an id is never reused.
+# Only ever increases.
 var _next_track_id: int = 1
 
 
@@ -211,12 +139,8 @@ func _ready() -> void:
 
 	if link_source_path != NodePath():
 		var candidate := get_node_or_null(link_source_path)
-		# A node that resolves but is not a link is worse than no link at all:
-		# an unguarded call() would fail closed here and fail open in the panel,
-		# leaving a clean picture over dead detection. Both consumers therefore
-		# check the shape first and fall back to "no link", which is the one
-		# state they already agree on. Mirrors the `is CanvasItem` guard the
-		# visibility source has used since this file was written.
+		# Anything that isn't a link is treated as no link, same as in FpvPanel,
+		# so the two never disagree about the signal.
 		if candidate != null and candidate.has_method("is_blacked_out"):
 			_link_source = candidate
 			_link_source.connect("blackout_changed", _on_link_blackout_changed)
@@ -229,11 +153,8 @@ func _ready() -> void:
 	_apply_timer_paused_state()
 	_timer.start()
 	set_process(true)
-	# Publishing is otherwise edge-triggered, so a client that becomes ready
-	# while the link is already down would never say so and its overlay would
-	# sit in the clear state over a dead feed. Deferred rather than emitted
-	# here because sibling consumers connect in their own _ready, which for a
-	# node declared after this one has not run yet.
+	# Say so if the link is already down at start. Deferred so siblings that
+	# connect in their own _ready still hear it.
 	_publish_initial_link_state.call_deferred()
 
 
@@ -261,18 +182,8 @@ func _on_visibility_source_changed() -> void:
 	_apply_timer_paused_state()
 
 
-## Losing the link is a detection outcome, not just a reason to stop asking.
-##
-## Pausing the timer alone would leave the last result standing: the overlay
-## only changes state when one of the three signals fires, so a hit drawn just
-## before a blackout would keep its box and its percentage on top of a feed that
-## is no longer showing anything. Worse, a request already in flight when the
-## link drops would land up to request_timeout_seconds later and publish a fresh
-## hit from a picture the player never saw.
-##
-## So going down cancels the outstanding request and publishes "unreachable",
-## which is the state that already means "no usable answer right now" and that
-## the overlay already renders as "Sinyal yok".
+## Losing the link cancels the request in flight and publishes "unreachable",
+## so the overlay doesn't keep showing an old hit over a dead feed.
 func _on_link_blackout_changed(blacked_out: bool) -> void:
 	if blacked_out:
 		_abandon_in_flight_request()
@@ -284,10 +195,6 @@ func _on_link_blackout_changed(blacked_out: bool) -> void:
 func _publish_initial_link_state() -> void:
 	if not is_inside_tree():
 		return
-	# A real edge landing before this deferred call runs has already published
-	# the same outcome; publishing again would put two identical entries in
-	# front of every consumer, including the detection history this delivery
-	# adds later, which counts what it is told.
 	if _published_link_state:
 		return
 	if not _is_link_up():
@@ -302,9 +209,7 @@ func _publish_link_down() -> void:
 func _abandon_in_flight_request() -> void:
 	if not _request_in_flight:
 		return
-	# cancel_request() is safe to call when nothing is pending, but the flag has
-	# to be cleared either way or the next poll after recovery would be skipped
-	# by the single-in-flight guard forever.
+	# Clear the flag too, or the next poll would be skipped forever.
 	_http.cancel_request()
 	_request_in_flight = false
 
@@ -323,10 +228,7 @@ func _is_link_up() -> bool:
 	return not bool(_link_source.call("is_blacked_out"))
 
 
-## The one place that decides whether polling runs. Every reason to stop -
-## disabled by configuration, a panel nobody can see, a downlink that is down -
-## is ANDed here rather than each owning its own pause flag, so two reasons
-## overlapping can never leave the timer running.
+## The only place that pauses polling: disabled, panel hidden, or link down.
 func _apply_timer_paused_state() -> void:
 	if _timer == null:
 		return
@@ -337,9 +239,7 @@ func _apply_timer_paused_state() -> void:
 
 func _on_poll_tick() -> void:
 	if _request_in_flight:
-		# A poll firing while the previous request is still outstanding is
-		# skipped rather than queued - matching HTTPRequest's own single
-		# in-flight-request constraint (a second call while busy is ERR_BUSY).
+		# HTTPRequest allows one request at a time, so skip this tick.
 		return
 	if _rig == null:
 		_resolve_rig()
@@ -370,10 +270,8 @@ func _on_request_completed(
 	result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray
 ) -> void:
 	_request_in_flight = false
-	# A response that was already on the wire when the link dropped describes a
-	# picture the player never received. Cancelling above usually prevents this
-	# from arriving at all; dropping it here as well means a response that races
-	# the cancel cannot publish a hit from a dead downlink either.
+	# A response that raced a link drop describes a picture the player never
+	# saw.
 	if not _is_link_up():
 		return
 	if result != HTTPRequest.RESULT_SUCCESS:
@@ -388,54 +286,21 @@ func _on_request_completed(
 		return
 	var payload: Dictionary = parsed
 
-	# Which class may be landed at is the SERVICE's answer, not this client's.
-	# It is configurable there (YOLO_TARGET_CLASS_NAME), so a client holding its
-	# own constant is guessing - and it got the guess wrong in both directions
-	# before this: it offered a bus as a landing pad when the service was aimed
-	# at something else, and then, once that was filtered out, published nothing
-	# at all against a service correctly reporting a find.
-	#
-	# Checked before the miss return below, not after, so the rule has no
-	# exception: a response that does not say what it was looking for is
-	# malformed whether it found something or not. Review found the two orders
-	# disagreeing with the README, and one rule is easier to be right about than
-	# one rule with a carve-out.
-	# Type-checked like every other field this handler reads, and for the same
-	# reason: str() launders a null into "<null>" and the number 42 into "42",
-	# both of which clear an emptiness test, match no detection, and leave the
-	# client announcing a confident empty set. That reads to the player exactly
-	# like a working service seeing nothing, which is the one thing the
-	# malformed path exists to tell apart.
-	#
-	# strip_edges() matches the service's handling for ASCII whitespace, which is
-	# all this service can produce: both backends send a value Python's str.strip()
-	# has already normalised. It is NOT a claim that the two ends agree in general
-	# - measured in a real Godot run, strip_edges() leaves U+00A0 and U+3000 in
-	# place while Python's strip() removes them, so a non-breaking-space-padded
-	# declaration would clear this guard and match nothing. The service refuses
-	# such a value before it reaches the wire, so the route is only open to a
-	# proxy or a reimplementation of this endpoint; recorded rather than
-	# over-claimed, because the previous version of this comment asserted the
-	# general agreement and review pass 12 measured it false.
+	# The service says which class is landable (YOLO_TARGET_CLASS_NAME), so read
+	# it from the response instead of hard-coding it. A response without it is
+	# malformed, found or not.
 	var declared: Variant = payload.get("target_class_name")
 	if not (declared is String) or (declared as String).strip_edges().is_empty():
 		detection_unreachable.emit("malformed_response")
 		return
-	# Stripped, not raw. The guard above strips to DECIDE whether the declaration
-	# is empty; comparing the raw value three lines later would mean the value
-	# validated and the value matched are different values. A service aimed at
-	# "bus " - one trailing space in a .env or a shell export - would then clear
-	# this guard, match no detection, and get published as a confident empty set:
-	# exactly the outcome the comment above says this guard exists to prevent.
+	# Compare the stripped value, the same one checked above.
 	var landable_class := (declared as String).strip_edges()
 
 	if payload.get("found") != true:
 		_publish(([] as Array[Rect2i]), ([] as Array[float]))
 		return
 
-	# The headline answer is parsed first and always: it is the one field every
-	# backend has always sent, and a response claiming found without a usable
-	# box is malformed however many entries its detections array has.
+	# found=true without a usable headline box is malformed.
 	var box: Variant = payload.get("box")
 	if not (box is Dictionary):
 		detection_unreachable.emit("malformed_response")
@@ -478,17 +343,9 @@ func _on_request_completed(
 			))
 			confidences.append(float(item.get("confidence", 0.0)))
 
-	# The headline answer stands in only when the backend reported NO list at
-	# all - an older service, or one that does not enumerate what it saw. Then
-	# the single box is all there is and dropping it would lose a real pad.
-	#
-	# When a list IS present, it is authoritative even if nothing in it is
-	# landable. Falling back there would undo the class filter above at exactly
-	# the moment it did its job: a YOLO backend aimed at some other class
-	# reports found=true with, say, a bus as its headline, and this would hand
-	# the player a bus with a number on it and fly the drone at it. Measured in
-	# review: a body with found=true, a bus headline and no helipad in the list
-	# published that bus as pad 1 with a track id of its own.
+	# Use the headline box only if the service sent no list at all. If a list
+	# was sent, it wins even when empty, or a non-landable headline (say, a bus)
+	# would slip past the class filter.
 	if boxes.is_empty() and not (listed is Array):
 		boxes.append(best_box)
 		confidences.append(best_confidence)
@@ -500,32 +357,19 @@ func _publish(boxes: Array[Rect2i], confidences: Array[float]) -> void:
 	detections_updated.emit(_assign_numbers(boxes, confidences))
 
 
-## How long a number survives without being reported.
-##
-## Never shorter than a poll interval plus a request timeout, whatever the
-## exported floor says, because those are runtime-adjustable: the settings menu
-## can widen the detection interval to seconds, and a grace period shorter than
-## the gap between two answers would expire every number between every pair of
-## healthy polls. Every pad in frame would then be renumbered continuously, and
-## the number the player is reading would not be the number they press.
+## Never shorter than one poll interval plus the timeout. The interval is a
+## setting, and a shorter grace would renumber every pad between polls.
 func get_number_grace_seconds() -> float:
 	return maxf(number_grace_seconds, poll_interval_seconds + request_timeout_seconds)
 
 
-## Monotonic seconds. Real time rather than an accumulated _process delta,
-## because _process here stops the moment the rig resolves.
+## Wall-clock seconds; _process stops once the rig is found.
 func _now_seconds() -> float:
 	return float(Time.get_ticks_msec()) / 1000.0
 
 
-## Turns this poll's boxes into numbered detections, keeping each number on the
-## pad it was already attached to.
-##
-## Matching is greedy by ascending distance rather than first-come: taking each
-## incoming box and giving it its own nearest track lets one track be claimed by
-## a box that is not its own best match, which is how two pads passing close
-## together swap numbers. Sorting every pair by distance and consuming the
-## closest first gives each track to the box that is genuinely nearest it.
+## Gives each box a number, keeping numbers on the pads that had them. Pairs are
+## matched closest first, so two pads passing near each other don't swap.
 func _assign_numbers(boxes: Array[Rect2i], confidences: Array[float]) -> Array:
 	var now := _now_seconds()
 	_prune_expired_tracks(now)
@@ -560,16 +404,13 @@ func _assign_numbers(boxes: Array[Rect2i], confidences: Array[float]) -> Array:
 		var number := NO_NUMBER
 		var track_id := NO_TRACK
 		if matched_track.has(box_index):
-			# The same pad as last poll: it keeps both its key and its identity.
 			var known: _Track = matched_track[box_index]
 			number = known.number
 			track_id = known.track_id
 		else:
 			number = _lowest_unused_number()
 			if number != NO_NUMBER:
-				# A pad nothing was tracking. It may well be reusing a number a
-				# different pad held earlier, which is exactly why it gets a
-				# fresh identity that nothing can already be holding.
+				# New pad: fresh id, even if it reuses an old number.
 				track_id = _next_track_id
 				_next_track_id += 1
 				_tracks.append(_Track.new(number, track_id, boxes[box_index], now))
@@ -581,7 +422,6 @@ func _assign_numbers(boxes: Array[Rect2i], confidences: Array[float]) -> Array:
 	return detections
 
 
-## Drops a number once nothing has been reported for it inside the grace period.
 func _prune_expired_tracks(now: float) -> void:
 	var grace := get_number_grace_seconds()
 	var kept: Array[_Track] = []
@@ -591,9 +431,7 @@ func _prune_expired_tracks(now: float) -> void:
 	_tracks = kept
 
 
-## The lowest number 1..9 nothing currently holds, or NO_NUMBER when all nine
-## are taken. Lowest rather than next-highest so the numbers on screen stay a
-## short, stable run instead of climbing for the length of the session.
+## Lowest free number, or NO_NUMBER if all nine are taken.
 func _lowest_unused_number() -> int:
 	var taken: Dictionary = {}
 	for track in _tracks:
@@ -623,9 +461,8 @@ func _make_boundary() -> String:
 	return "----GodotHelipadBoundary%d_%d" % [Time.get_ticks_usec(), _boundary_counter]
 
 
-## Builds an RFC 7578 multipart/form-data body carrying exactly one file part
-## named "file", matching the shape services/helipad-detector's own hardened
-## parser requires (and rejects anything else with a clear 400).
+## multipart/form-data with one part named "file", which is all the service
+## accepts.
 func _build_multipart_body(file_bytes: PackedByteArray, boundary: String) -> PackedByteArray:
 	var head := (
 		"--%s\r\n" % boundary

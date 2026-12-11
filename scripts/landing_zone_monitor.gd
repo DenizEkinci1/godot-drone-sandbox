@@ -1,64 +1,28 @@
 class_name LandingZoneMonitor
 extends Node
-##
-## Watches the landing zone with the LiDAR while an automatic landing runs, and
-## says so when something stands on the pad.
-##
-## The zone is a circle around the autopilot's target: zone_radius_metres
-## across the ground (the pad's own 7 m plus 1 m for the hull), and anything
-## that stands more than lift_metres above the pad's deck with at least
-## min_obstacle_points LiDAR returns is an obstacle. Measured in the shipped
-## scene (Faz 2, record 96): over the four empty pads, at every approach and
-## descent pose, not one return stood 0.3 m above the deck, while a car-sized
-## box on the pad drew 4 returns from 40 m back and over a thousand from 3 m up.
-##
-## The deck's height is MEASURED from the cloud, not taken from the target.
-## The target is where the estimator's ray struck, and with a car in the middle
-## of the pad that ray can strike the car: from a steep angle the target lands
-## on its roof, 1.5 m above the deck (record 103), and "0.3 m above the target"
-## would then never see the car the drone is about to land on. So the deck is
-## the lowest DENSE surface within deck_radius_metres of the target - the lowest
-## height that min_deck_points returns share within deck_band_metres. That circle
-## must stay on the pad, or the roof around a roof pad, the ground around a
-## ground one - both 0.2 m below the deck - or the street below a roof pad would
-## be taken for the deck. It is centred on the target, not on the pad, and in
-## real flights the target sat up to 1.73 m from the pad's centre; a 6 m circle
-## then reached 7.73 m, past the pad's 7 m edge, and measured the deck 0.2 m low
-## during every descent. 4.5 m plus that 1.73 m is 6.23 m, inside the pad. A scan
-## that finds no deck makes no call either way.
-##
-## Raw points, not clusters: the detector's 2 m voxels put a car standing on
-## the deck in the same cluster as the deck itself, so a cluster-level rule
-## would not see it as a separate thing.
-##
-## The landing's LiDAR is switched here too: the sensor is asked to scan for
-## exactly as long as the autopilot is running a landing (Karar C), through the
-## sensor's landing owner, so the player's scan key neither starts nor stops it.
-##
-## This node only reports. It hands each obstructed verdict to the autopilot's
-## report_zone_obstructed(), and the autopilot decides what a report means. The
-## wiring lives here because this node already names both ends of it.
+## Checks the landing zone with the LiDAR during an automatic landing and
+## reports anything standing on the pad. The deck height is measured from the
+## cloud, since the target ray can hit the roof of a car on the pad. It also
+## keeps the landing scan on for exactly as long as a landing runs.
 
-## Emitted for each scan that finds the zone obstructed, with the count.
+## Emitted for every scan that finds the zone blocked.
 signal zone_obstructed(obstacle_points: int)
 
 @export var sensor_path: NodePath
 @export var autopilot_path: NodePath
 
-## Karar E: the pad's 7 m plus 1 m for the drone's hull.
+## The pad's 7 m radius plus 1 m for the drone.
 @export_range(1.0, 50.0, 0.5) var zone_radius_metres: float = 8.0
-## Karar E: higher than this above the deck counts.
+## Height above the deck that counts as an obstacle.
 @export_range(0.05, 5.0, 0.05) var lift_metres: float = 0.3
-## Karar E: this many returns make an obstacle. The same 4 as the detector's
-## smallest cluster - the simulated sensor has no noise.
+## Same as the detector's smallest cluster; the simulated sensor has no noise.
 @export_range(1, 100, 1) var min_obstacle_points: int = 4
 
-## Where the deck is looked for: a circle round the target that stays on the
-## pad even with the target off its centre. See the class comment.
+## Radius around the target searched for the deck. The target can be up to
+## about 1.7 m off-centre, so 4.5 m keeps the search on the 7 m pad.
 @export_range(0.5, 20.0, 0.5) var deck_radius_metres: float = 4.5
-## How flat a surface must be to be taken as the deck.
+## How flat a surface must be to count as the deck.
 @export_range(0.01, 1.0, 0.01) var deck_band_metres: float = 0.15
-## How many returns must share that band.
 @export_range(1, 100, 1) var min_deck_points: int = 4
 
 var _sensor: Node = null
@@ -80,33 +44,27 @@ func _ready() -> void:
 			zone_obstructed.connect(Callable(_autopilot, "report_zone_obstructed"))
 
 
-## Whether the landing scan is on because a landing is running.
 func is_watching() -> bool:
 	return _watching
 
 
-## The verdict on the last scan judged during a landing - see assess() - or an
-## empty dictionary when none has been.
+## The last verdict from assess(), or {} if there is none.
 func get_last_verdict() -> Dictionary:
 	return _last
 
 
-## How many scans have been judged since the start.
 func get_verdict_count() -> int:
 	return _verdicts
 
 
-## Forget the last verdict, so a new landing starts from nothing.
+## Forgets the last verdict.
 func clear() -> void:
 	_last = {}
 
 
-## Judges one cloud against a zone centred on centre. Pure: reads nothing but
-## its arguments and this node's settings, so a gate can drive it with exact
-## clouds.
-##
-## Returns {judged, deck, obstacle_points, zone_points, obstructed}. judged is
-## false when no deck was found, and then nothing else means anything.
+## Judges one cloud around centre. Pure, so tests can feed it exact clouds.
+## Returns {judged, deck, obstacle_points, zone_points, obstructed}; nothing
+## else means anything when judged is false (no deck found).
 func assess(points: PackedVector3Array, centre: Vector3) -> Dictionary:
 	var zone_sq := zone_radius_metres * zone_radius_metres
 	var deck_sq := deck_radius_metres * deck_radius_metres
@@ -139,14 +97,11 @@ func assess(points: PackedVector3Array, centre: Vector3) -> Dictionary:
 	}
 
 
-## Every state change of the autopilot, approach to descent included. The scan
-## follows is_running() rather than any one state, so the descent keeps the
-## approach's scan and every way a landing ends - touchdown, the player's
-## cancel, an abort - turns it off alike.
+## Scans while is_running() is true, so every way a landing ends stops the scan.
 func _on_autopilot_state_changed(_state: int) -> void:
 	var running := bool(_autopilot.call("is_running"))
 	if running and not _watching:
-		# A new landing judges its own zone, not the last one's.
+		# Each landing starts fresh.
 		clear()
 	_watching = running
 	if is_instance_valid(_sensor):
@@ -163,8 +118,8 @@ func _on_scan_completed(points: PackedVector3Array) -> void:
 		zone_obstructed.emit(int(verdict["obstacle_points"]))
 
 
-## The lowest height that min_deck_points heights share within deck_band_metres,
-## or INF when there is none.
+## Lowest height shared by min_deck_points points within deck_band_metres, or
+## INF.
 func _lowest_dense_height(heights: PackedFloat32Array) -> float:
 	if heights.size() < min_deck_points:
 		return INF
