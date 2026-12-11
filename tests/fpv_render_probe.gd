@@ -95,9 +95,9 @@ func _run() -> void:
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
 	_evidence["persistence_scope"] = (
-		"Filesystem only: this probe writes two PNG frames and its proof artifact and reads "
-		+ "the artifact back, failing closed if any write fails. Captured feed frames live in "
-		+ "memory and are never persisted or transmitted, which is an exclusion of this phase."
+		"Filesystem only: this probe writes two PNG frames and its report and reads "
+		+ "the report back, failing if any write fails. Captured feed frames stay in "
+		+ "memory."
 	)
 	_evidence["godot_version"] = Engine.get_version_info()["string"]
 	_evidence["display_server"] = DisplayServer.get_name()

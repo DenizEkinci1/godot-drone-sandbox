@@ -565,9 +565,8 @@ func _finish() -> void:
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
 	_evidence["persistence_scope"] = (
-		"Filesystem only: this scenario writes its proof artifact and reads it back, "
-		+ "and fails closed if either step fails. The delivered project persists no "
-		+ "game state; save files are an explicit exclusion of this task."
+		"Filesystem only: this scenario writes its report and reads it back, "
+		+ "and fails if either step fails."
 	)
 	_evidence["checks"] = _checks
 	_evidence["failures"] = _failures

@@ -65,7 +65,7 @@ func _readme_command_count_failures() -> Array[String]:
 			)
 
 	var claim := RegEx.create_from_string(
-		"Toplam (\\d+) doğrulama komutu vardır; (\\d+)'[iıuü] headless, (\\d+)"
+		"There are (\\d+) test commands: (\\d+) headless and (\\d+)"
 	)
 	var stated := claim.search(text)
 	if stated == null:
