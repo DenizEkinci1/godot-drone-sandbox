@@ -169,7 +169,7 @@ func _save(image: Image, filename: String) -> void:
 	var absolute := ProjectSettings.globalize_path(EVIDENCE_DIR).path_join(filename)
 	DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	# A failed write must fail the probe: a green render result pointing at a
-	# missing or stale PNG would be worse than no proof at all.
+	# missing or stale PNG would be worse than no output at all.
 	var error := image.save_png(absolute)
 	if error != OK or not FileAccess.file_exists(absolute):
 		_check("save_%s" % filename, false, "save_png returned error %d for %s" % [error, absolute])

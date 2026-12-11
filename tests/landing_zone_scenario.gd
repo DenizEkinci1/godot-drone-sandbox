@@ -19,8 +19,7 @@ const APPROACH_PITCH := -32.0
 const DESCENT_PITCH := -89.0
 ## The zone, from the pad's centre (7 m pad plus 1 m for the hull).
 const ZONE_RADIUS := 8.0
-## Share of the zone seen at the descent's start and halfway down. Measured
-## 98-100% at both.
+## Share of the zone that must be seen at the descent's start and halfway down.
 const MIN_DESCENT_COVERAGE := 0.98
 ## The height above the deck counted as "halfway down": the descent starts 25 m
 ## up.

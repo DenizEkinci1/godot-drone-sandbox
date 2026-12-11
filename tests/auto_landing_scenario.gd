@@ -77,8 +77,8 @@ func _run() -> void:
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "ui", "persistence"]
 	_evidence["persistence_scope"] = (
-		"Filesystem only: this scenario writes its proof artifact and reads it back, "
-		+ "failing closed if either step fails. Nothing else is written or transmitted."
+		"Filesystem only: this scenario writes its report and reads it back, "
+		+ "failing if either step fails. Nothing else is written."
 	)
 	_evidence["engine_version"] = Engine.get_version_info()["string"]
 	_evidence["source_commit"] = _head_commit()

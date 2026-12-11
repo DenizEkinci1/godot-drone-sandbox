@@ -179,9 +179,7 @@ def _check_oversized_upload_is_stopped_early(host: str, port: int, evidence: dic
 
 
 def _check_concurrent_requests_do_not_leak_state(base_url: str, evidence: dict) -> None:
-    """Fire genuinely concurrent requests and confirm no cross-request state
-    leak.
-    """
+    """Fire concurrent requests and confirm no state leaks between them."""
     hit_bytes = (FIXTURES_DIR / "helipad_top_down.png").read_bytes()
     miss_bytes = (FIXTURES_DIR / "chase_no_helipad.png").read_bytes()
 

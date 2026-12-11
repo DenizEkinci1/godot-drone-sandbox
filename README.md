@@ -110,8 +110,8 @@ adjustable) on a worker thread and keeps the last eight in a ring buffer.
 about 10 ms at 320×180, so don't call it every frame. Frames are only kept in
 memory and sent to the detection service, never written to disk.
 
-On this machine the camera adds about 0.3 ms of render time per frame and no
-dropped frames.
+`tests/fpv_render_probe.gd` measures the cost: about 0.3 ms of render time per
+frame and no dropped frames on the development machine.
 
 ### Helipad detection
 
@@ -161,12 +161,13 @@ During the landing the flight keys, the mouse and the camera tilt keys do
 nothing. `X` cancels at any time.
 
 The target is found by casting a ray from the onboard camera through the
-centre of the detected box and taking the point where it hits the world. From
-five test poses this put the target 0.2–1.7 m from the centre of a 7 m pad.
+centre of the detected box and taking the point where it hits the world. In
+testing it lands within about 2 m of the centre of a 7 m pad.
 Boxes cut off by the frame edge are ignored, since their centre isn't the
 pad's centre.
 
-The landing stops safely, and says why, when:
+The landing stops safely when one of these happens. Apart from `X`, the HUD
+shows it as `Landing stopped — <reason>`:
 
 | What happened | Message |
 | --- | --- |
@@ -247,9 +248,8 @@ A few notes:
 - Windowed tests are less reliable when the window is hidden or minimised.
 - Tests never read your saved settings; they load the scene through
   `tests/shipped_scene.gd`, which points the settings file somewhere else.
-- Reports and screenshots go to `test-output/`. Pass
-  `-- --evidence-name <name>.json` to write a different file; names with a
-  path separator or `..` are refused.
+- Reports and screenshots go to `test-output/`. Most windowed tests take
+  `-- --evidence-name <name>.json` to write a different file.
 
 The detection service has its own tests:
 

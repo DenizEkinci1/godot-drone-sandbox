@@ -540,7 +540,7 @@ func _the_feed_costs_less_than_the_agreed_budget(
 	var fps: float = 1000.0 / maxf(with_feed["mean_ms"], 0.0001)
 
 	# A loop pinned to the refresh rate produces the same mean whatever the
-	# work, so the ratio is recorded but must not be read as proof on its own.
+	# work, so the ratio is recorded but must not be read on its own.
 	var pinned := absf(without["mean_ms"] - frame_budget_ms) / frame_budget_ms < 0.05 \
 		and absf(with_feed["mean_ms"] - frame_budget_ms) / frame_budget_ms < 0.05
 	_evidence["loop_vsync_pinned"] = pinned

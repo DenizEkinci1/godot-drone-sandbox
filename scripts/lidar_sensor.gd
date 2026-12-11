@@ -29,8 +29,8 @@ const MAX_PENDING_SCANS: int = 1
 	set(value):
 		scan_frames = maxi(1, value)
 
-## Physics frames per scan during an automatic landing (5 Hz). At 6 frames the
-## landing's worst frame went over budget.
+## Physics frames per scan during an automatic landing (5 Hz). Six frames would
+## push the worst frame of a landing over budget.
 @export_range(1, 120, 1) var landing_scan_frames: int = 12:
 	set(value):
 		landing_scan_frames = maxi(1, value)
@@ -167,7 +167,7 @@ func _sweep_one_slice() -> void:
 	var started := Time.get_ticks_usec()
 	var cast := 0
 
-	# One query object reused for every ray; allocating per ray was much slower.
+	# One query object reused for every ray; allocating one per ray is slow.
 	var query := PhysicsRayQueryParameters3D.new()
 	query.exclude = _excluded
 	query.from = origin

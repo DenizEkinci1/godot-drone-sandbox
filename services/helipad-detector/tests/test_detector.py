@@ -27,7 +27,7 @@ from app.detector import (
 )
 from tests import synthetic
 
-#: The agreed bar for a correct box.
+#: The bar for a correct box.
 MIN_IOU = 0.5
 DEFAULTS = DetectorSettings()
 
@@ -175,7 +175,7 @@ def test_a_marker_inside_a_white_landing_square_keeps_its_own_box(pad_size):
 
 
 def test_a_marker_with_an_unusually_thick_rim_is_clipped_to_its_red_core():
-    """A documented limit, measured rather than assumed."""
+    """A documented limit of the detector."""
     image, ground = synthetic.render_helipad(red_fraction=0.62)
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -203,7 +203,7 @@ def test_a_solid_red_disc_on_white_is_reported_as_a_marker():
 
 
 def test_a_marker_on_a_white_stripe_keeps_its_own_box():
-    """Which dimension the reach bound reads is load-bearing."""
+    """The reach bound must use the marker's own width."""
     image, ground = synthetic.render_helipad_on_white_stripe()
     detection = detect_helipad(synthetic.encode_png(image))
     assert detection.found
@@ -604,7 +604,7 @@ class TestDecodeFailures:
     def test_a_malformed_segment_length_does_not_defeat_the_guard(
         self, marker, declared_length, label
     ):
-        """The third member of this bug class, and the widest."""
+        """A malformed segment length must not hide the declared size."""
         segment = bytes([0xFF, marker]) + declared_length.to_bytes(2, "big")
         payload = self._jpeg_declaring_30000_square(prefix=segment)
         assert declared_dimensions(payload) == (30000, 30000), (
@@ -770,7 +770,7 @@ class TestTunablesGovernTheOutcome:
         assert not detect_helipad(payload, flat).found
 
     def test_elongation_alone_refuses_a_stretched_marker(self):
-        """The rule that roundness used to provide implicitly."""
+        """Elongation alone must refuse a stretched marker."""
         import cv2
 
         image, _ = synthetic.render_helipad(radius=120)

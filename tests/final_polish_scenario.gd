@@ -48,7 +48,8 @@ func _result_label() -> String:
 
 const SHADER_PATH := "res://shaders/fpv_scanline.gdshader"
 ## Git blob of the shader before signal loss was added; it defines "unchanged
-## appearance". A blob id, unlike a commit id, survives a history rewrite.
+## appearance". A blob id survives a rewrite of commit metadata, but the blob
+## must stay in the repository history.
 const BASE_SHADER_BLOB := "671347321484cacde8b4f46c59bc6bce371bb3d1"
 const PROBE_SIZE := Vector2i(320, 180)
 
@@ -336,7 +337,7 @@ func _write_evidence() -> void:
 	_evidence["mock_only"] = false
 	_evidence["observed_layers"] = ["entrypoint", "business-authority", "persistence"]
 	_evidence["persistence_scope"] = (
-		"Filesystem only: this scenario writes its own proof artifact, and drives a "
+		"Filesystem only: this scenario writes its own report, and drives a "
 		+ "SettingsStore pointed at a test path so a run never rewrites the player's real "
 		+ "user://settings.cfg. It reads that file back through a second store to prove "
 		+ "persistence, then removes it."

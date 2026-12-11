@@ -63,9 +63,7 @@ def test_the_classical_backend_reports_every_marker_in_the_frame(client):
 
 
 def test_the_live_response_ranks_detections_strongest_first(client):
-    """Radii measured to separate: 110 -> 1.000000, 28 -> 0.979140, 18 ->
-    0.829120.
-    """
+    """Three marker sizes that give clearly different confidences."""
     image, _grounds = synthetic.render_helipads(
         [((200, 200), 110), ((650, 220), 28), ((300, 680), 18)]
     )
@@ -186,7 +184,7 @@ def test_an_oversized_upload_is_rejected_with_400_not_500(client):
 
 
 def _real_png_padded_to(target_bytes: int) -> bytes:
-    """A genuinely valid, decodable PNG at close to an exact byte length."""
+    """A valid, decodable PNG at close to an exact byte length."""
     image, _ = synthetic.render_helipad(size=(1600, 1600), centre=(800, 800), radius=700)
     import cv2
 

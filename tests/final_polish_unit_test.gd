@@ -1383,7 +1383,7 @@ func _menu_with_store() -> Array:
 
 
 ## The panel starts closed, toggles on the action, and reports its own state
-## honestly - the session controller's cursor policy reads that state.
+## correctly; the session controller's cursor policy reads that state.
 func _the_menu_toggles_open_and_closed() -> void:
 	_clear_test_settings()
 	var pair := await _menu_with_store()

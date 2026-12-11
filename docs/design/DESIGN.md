@@ -27,7 +27,7 @@ reading only.
 | Secondary text | text colour at 80% | | LiDAR panel empty state |
 | Readout text | `Color(1, 1, 1, 1)` | #FFFFFF | speed/altitude, landing status |
 | Prompt (waiting for input) | `Color(1.0, 0.847059, 0.360784)` | #FFD85C | landing prompt |
-| Warning | `Color(1.0, 0.541176, 0.396078)` | #FF8A65 | landing cancelled |
+| Warning | `Color(1.0, 0.541176, 0.396078)` | #FF8A65 | landing stopped |
 | LiDAR boxes in the world | `Color(0.35, 0.85, 1.0, 0.9)` | #59D9FF at 90% | unshaded wireframe boxes |
 | Detection box and label | `Color(1.0, 0.290196, 0.290196)` | #FF4A4A | helipad boxes on the FPV feed (18 px) |
 | No-signal text | `Color(0.9, 0.9, 0.9, 0.9)` | #E6E6E6 at 90% | "No signal" on the FPV feed |
@@ -70,7 +70,7 @@ y:  16  speed/alt (300×74)          FPV panel (484×274)
   wide.
 - **Bottom band** (y ≥ H − 110): only the hint and the landing prompt. The
   prompt is centred and grows with the number of pads. No panel goes above or
-  below it; a LiDAR panel there once covered the pad keys.
+  below it; a panel there would cover the pad keys.
 - **Settings menu** is a centred modal that comes after the panels in the
   scene, so it draws over them while open. The overlaps that are allowed on
   purpose are listed in `INTENDED_OVERLAPS` in `tests/final_polish_scenario.gd`.
@@ -83,8 +83,8 @@ for the background, and a `VBoxContainer` inside the padding with the title,
 the empty-state text and the rows. Panels ignore the mouse.
 
 - **Height comes from the content.** Lay out the title and every row the panel
-  can show at their real font size and measure it. A fixed height cut off the
-  last rows once.
+  can show at their real font size and measure it. A fixed height cuts off the
+  last rows.
 - **Hide rather than overlap.** If the window is too small to keep the panel
   clear of its neighbours, hide it. The LiDAR panel shows from 934×424 up.
 - **Reuse rows.** Labels are created once; only their text and visibility
@@ -93,8 +93,8 @@ the empty-state text and the rows. Panels ignore the mouse.
   yet") and keeps the panel's size, so nothing jumps when rows arrive.
 
 **Status line (landing prompt).** Centred, 64 px from the bottom. Prompt colour
-while waiting for a key, warning colour after a cancel, white during a landing.
-Only visible when it has something to say.
+while waiting for a key, warning colour after a landing is stopped, white
+otherwise. Only visible when it has something to say.
 
 **Markers in the world.** Wireframe boxes are unshaded and unlit, and a flat
 face stays a flat rectangle.
@@ -111,12 +111,12 @@ link quality and isn't decoration.
   panel in front of bright sky). Measured at 1280×720: panel background
   #464A50, row text 7.04:1, LiDAR empty state 5.19:1 (4.61:1 over pure white
   sky).
-- Everything is done from the keyboard (keys are in the README). Panels don't
-  take focus or react to the mouse.
+- Every action has a key except turning the drone, which uses the mouse (keys
+  are in the README). Panels don't take focus or react to the mouse.
 
 ## Known exceptions
 
-These came from earlier work. New panels shouldn't copy them.
+These are known deviations. New panels shouldn't copy them.
 
 - The detection history panel has a fixed height (484×190) and works out its
   row count from that.

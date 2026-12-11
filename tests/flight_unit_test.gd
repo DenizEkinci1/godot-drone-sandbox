@@ -157,7 +157,7 @@ func _speed_stays_under_the_cap_with_and_without_boost(drone: DroneScript) -> vo
 	)
 	_release_all()
 
-	# Direct proof of the ceiling guard: inject an impossible velocity and show
+	# Direct check of the ceiling guard: inject an impossible velocity and show
 	# that a single physics frame brings it back under the invariant bound.
 	drone.reset_to_spawn()
 	drone.velocity = Vector3(500.0, 0.0, 0.0)

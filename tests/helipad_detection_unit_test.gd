@@ -417,7 +417,7 @@ func _a_pad_gone_past_the_grace_period_loses_its_number() -> void:
 	await create_timer(0.3).timeout
 
 	# Only the right pad now. Its old number is gone, so it takes the lowest
-	# free one - which is 1, not the 2 it used to hold.
+	# free one, which is 1, not the 2 it had before.
 	var after := _post_detections(client, [right])
 	_check("a_number_does_not_survive_the_grace_period",
 		_numbers_of(after) == [1],

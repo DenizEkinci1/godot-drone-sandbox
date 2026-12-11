@@ -40,9 +40,9 @@ var ground_percentile: float = 0.05
 ## Otherwise a scan of a wall would call its lowest points the floor.
 var ground_min_share: float = 0.10
 
-## Voxel size for neighbour checks. 1.5 m split far building faces into strips;
-## 3.0 m merged small objects into their neighbours. At 2.0 m a car within
-## about 2-3.5 m of a wall still joins the wall.
+## Voxel size for neighbour checks. Smaller values split far building faces
+## into strips; larger ones merge small objects into their neighbours. Even at
+## 2 m, a car within about 2-3.5 m of a wall joins the wall.
 var cluster_voxel_metres: float = 2.0
 
 ## The sensor has no noise, and far small objects only get a few rays.

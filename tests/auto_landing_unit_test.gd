@@ -2095,8 +2095,8 @@ func _the_offer_age_allows_for_the_detectors_real_cadence() -> void:
 		client.request_timeout_seconds = pair[1]
 		await process_frame
 		var timeout: float = client.request_timeout_seconds
-		# The longest honest gap: one dropped tick plus a request that runs to
-		# the very edge of its own timeout.
+		# The longest legitimate gap: one dropped tick plus a request that runs
+		# to the very edge of its own timeout.
 		var worst_gap: float = interval + timeout
 		var allowed: float = autopilot.get_live_target_max_age()
 		worst_margin = minf(worst_margin, allowed - worst_gap)

@@ -15,8 +15,7 @@ const READY_TIMEOUT_SECONDS := 20.0
 const HIT_WAIT_SECONDS := 3.0
 const UNREACHABLE_WAIT_SECONDS := 4.0
 const RECOVERY_WAIT_SECONDS := 3.0
-# Empirically the one pose (out of several forward-tilted and shallower ones
-# tried) that produces a real hit: see the module docstring above.
+# A pose that gives the service a clear, nearly top-down view of the pad.
 const DRONE_HOVER_POSITION := Vector3(0.0, 10.0, 0.0)
 const DRONE_HOVER_PITCH_DEGREES := -78.0
 const HIT_LABEL_PATTERN := "^(\\d+) · (\\d+)%$"

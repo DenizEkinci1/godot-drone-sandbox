@@ -7,8 +7,8 @@ game. There are no third-party models, textures, sounds or fonts.
 
 The project depends on the software below. None of it is copied into the
 repository: Godot is installed separately, and the Python packages come from
-`services/helipad-detector/requirements.txt`. The licenses were read from each
-installed package's own metadata.
+`services/helipad-detector/requirements.txt`. License information comes from
+each package's own metadata.
 
 | Software | Version | License | Used for |
 | --- | --- | --- | --- |

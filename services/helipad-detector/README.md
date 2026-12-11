@@ -53,8 +53,8 @@ curl -s -F "file=@tests/fixtures/helipad_top_down.png;type=image/png" \
 
 - `found`, `box` and `confidence` describe the strongest match for
   `target_class_name`. `box` is `null` when `found` is false.
-- `detections` lists everything found, strongest first. It is an empty list,
-  not missing, when nothing was found.
+- `detections` lists everything found (strongest first for the classical
+  backend). It is an empty list, not missing, when nothing was found.
 - `target_class_name` is the class this service treats as a landing target:
   always `helipad` for the classical backend, `YOLO_TARGET_CLASS_NAME` for
   YOLO. Clients should filter on this field rather than hard-coding a name.
@@ -76,8 +76,8 @@ not reported.
 
 Fitting an ellipse rather than a circle is what lets it find the marker from
 an angle. It works up to about 60° off vertical. Past that, a tilted circle
-looks the same as a genuinely oval red object, so `max_elongation` (2.0) is a
-straight trade between viewing angle and false positives.
+looks the same as an oval red object, so `max_elongation` (2.0) trades viewing
+angle against false positives.
 
 All settings live in `DetectorSettings` in `app/detector.py`. There's no config
 file; change the defaults in code. The main ones:
@@ -86,7 +86,7 @@ file; change the defaults in code. The main ones:
 | --- | --- | --- |
 | `confidence_threshold` | 0.5 | minimum score to report |
 | `max_elongation` | 2.0 | longest over shortest ellipse axis |
-| `min_contour_area` | 200 | smallest red region scored (px); below this, any round red dot would pass |
+| `min_contour_area` | 200 | smallest red region scored (area in pixels); below this, any round red dot would pass |
 | `white_ring_target` | 0.50 | share of the ring that must be white for full marks |
 | `ring_search_multiple` | 1.25 | how far past the red core the white ring is searched |
 | `max_upload_bytes` | 8 MiB | larger uploads are refused before decoding |
@@ -110,9 +110,10 @@ instead of failing later.
 | `YOLO_CONFIDENCE_THRESHOLD` | 0.25 | ultralytics' own default |
 | `YOLO_TARGET_CLASS_NAME` | `helipad` | the class reported in `found`/`box`/`confidence` |
 
-The stock model doesn't know helipads, so `found` stays false until you train
-one. It still reports its 80 COCO classes in `detections`, which is handy for
-trying things out.
+If you set `YOLO_TARGET_CLASS_NAME` yourself and the model has no such class,
+the service refuses to start. The stock model doesn't know helipads, so with
+the default `found` stays false until you train one. It still reports its 80
+COCO classes in `detections`, which is handy for trying things out.
 
 Ultralytics and its weights are AGPL-3.0. Read
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) before using this

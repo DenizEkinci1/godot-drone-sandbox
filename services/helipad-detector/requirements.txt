@@ -10,6 +10,6 @@ numpy==2.5.2
 # at the repository root before using it anywhere beyond local use.
 ultralytics==8.4.131
 
-# Test and proof dependencies.
+# Test dependencies.
 pytest==9.1.1
 httpx==0.28.1
