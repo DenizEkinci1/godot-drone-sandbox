@@ -581,7 +581,7 @@ func _the_four_features_work_together_in_the_shipped_scene() -> void:
 	await process_frame
 	var lines: Array = history_panel.call("get_visible_lines")
 	_check("a_blackout_splits_two_sightings_in_the_live_panel",
-		lines.size() == 2 and str(lines[0]).contains("%42") and str(lines[1]).contains("%71"),
+		lines.size() == 2 and str(lines[0]).contains("42%") and str(lines[1]).contains("71%"),
 		"panel lines = %s" % str(lines))
 
 	drone.global_position = Vector3(0.0, 1.6, 0.0)

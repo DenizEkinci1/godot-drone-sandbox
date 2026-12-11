@@ -302,7 +302,7 @@ func _percentage_label_matches_round_half_up_of_confidence() -> void:
 			[ClientScript.TrackedDetection.new(Rect2i(0, 0, 10, 10), confidence, 3)],
 		)
 		var labels: Array = overlay.get("_hit_labels")
-		var expected := "3 · %%%d" % cases[confidence]
+		var expected := "3 · %d%%" % cases[confidence]
 		_check(
 			"confidence_%s_formats_as_%s" % [confidence, expected],
 			labels.size() >= 1 and labels[0].text == expected,
@@ -318,7 +318,7 @@ func _percentage_label_matches_round_half_up_of_confidence() -> void:
 	var unnumbered: Array = overlay.get("_hit_labels")
 	_check(
 		"an_unnumbered_detection_shows_only_its_confidence",
-		unnumbered[0].text == "%50",
+		unnumbered[0].text == "50%",
 		"got %s" % unnumbered[0].text,
 	)
 	overlay.queue_free()

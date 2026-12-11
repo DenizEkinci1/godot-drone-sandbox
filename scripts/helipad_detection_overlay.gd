@@ -3,7 +3,7 @@ extends Control
 ##
 ## Draws HelipadDetectionClient's results on top of the FPV panel: one outlined
 ## box per detected pad, each labelled with the number the player presses to
-## land at it and how sure the detector is, or a "Sinyal yok" status label when
+## land at it and how sure the detector is, or a "No signal" status label when
 ## the service is unreachable. Nothing here decides anything - not even which
 ## number a box carries, which the client assigns and this only renders - it
 ## turns the client's signals into pixels, mapped from the rig's fpv_resolution
@@ -32,7 +32,7 @@ extends Control
 @export var unreachable_label_color: Color = Color(0.9, 0.9, 0.9, 0.9)
 
 const FPV_RIG_GROUP := &"fpv_rig"
-const UNREACHABLE_TEXT := "Sinyal yok"
+const UNREACHABLE_TEXT := "No signal"
 const LABEL_GAP := 4.0
 ## Number meaning "visible but not selectable", matching the client's own.
 const NO_NUMBER := 0
@@ -157,8 +157,8 @@ func _sync_hit_labels() -> void:
 func _label_text(detection: Variant) -> String:
 	var percent := int(round(float(detection.confidence) * 100.0))
 	if int(detection.number) == NO_NUMBER:
-		return "%%%d" % percent
-	return "%d · %%%d" % [int(detection.number), percent]
+		return "%d%%" % percent
+	return "%d · %d%%" % [int(detection.number), percent]
 
 
 func _layout_status_label() -> void:

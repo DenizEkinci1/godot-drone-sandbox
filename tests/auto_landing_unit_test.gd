@@ -1292,21 +1292,21 @@ func _every_outcome_is_reported_on_the_hud() -> void:
 			all_spoken = false
 	_check("the_hud_says_something_at_every_stage", all_spoken, ", ".join(spoken))
 	_check("the_hud_announces_the_descent_and_the_completed_landing",
-		String(lines["descending"]).begins_with("İniş yapılıyor")
-			and String(lines["landed"]) == "İniş tamamlandı",
+		String(lines["descending"]).begins_with("Landing" + HudScript.CANCEL_HINT)
+			and String(lines["landed"]) == "Landing complete",
 		"descending = \"%s\", landed = \"%s\"" % [lines["descending"], lines["landed"]])
 	_check("the_running_status_names_the_phase",
-		String(lines["approaching"]).begins_with("Yaklaşılıyor"),
+		String(lines["approaching"]).begins_with("Approaching"),
 		"approaching line = \"%s\"" % lines["approaching"])
 	_check("an_abort_tells_the_player_why",
-		String(lines["aborted"]).contains("Hedef görüntüden kayboldu"),
+		String(lines["aborted"]).contains("Target lost from view"),
 		"aborted line = \"%s\"" % lines["aborted"])
 
 	# The three states the task names must be exactly the words it names.
 	_check("the_three_named_statuses_read_as_specified",
-		AutopilotScript.state_text(AutopilotScript.State.APPROACHING) == "Yaklaşılıyor"
-			and AutopilotScript.state_text(AutopilotScript.State.DESCENDING) == "İniş yapılıyor"
-			and AutopilotScript.state_text(AutopilotScript.State.LANDED) == "İniş tamamlandı",
+		AutopilotScript.state_text(AutopilotScript.State.APPROACHING) == "Approaching"
+			and AutopilotScript.state_text(AutopilotScript.State.DESCENDING) == "Landing"
+			and AutopilotScript.state_text(AutopilotScript.State.LANDED) == "Landing complete",
 		"%s / %s / %s" % [
 			AutopilotScript.state_text(AutopilotScript.State.APPROACHING),
 			AutopilotScript.state_text(AutopilotScript.State.DESCENDING),

@@ -7,7 +7,7 @@ extends SceneTree
 ## drone so the FPV rig's onboard camera gets a genuine hit, and proves three
 ## things a unit test cannot: the real service really detects the real
 ## captured frame, the drawn box really lands where the pad really is, and
-## killing the service really produces "Sinyal yok" with no crash and a real
+## killing the service really produces "No signal" with no crash and a real
 ## recovery once the service comes back.
 ##
 ## A note on the flight pose: the helipad-detector's circularity check (tuned
@@ -46,10 +46,10 @@ const RECOVERY_WAIT_SECONDS := 3.0
 # tried) that produces a real hit: see the module docstring above.
 const DRONE_HOVER_POSITION := Vector3(0.0, 10.0, 0.0)
 const DRONE_HOVER_PITCH_DEGREES := -78.0
-## "N · %PP": the number the player presses, then the confidence. The label
+## "N · PP%": the number the player presses, then the confidence. The label
 ## leads with the number because with several pads in frame that is what tells
 ## one box from another.
-const HIT_LABEL_PATTERN := "^(\\d+) · %(\\d+)$"
+const HIT_LABEL_PATTERN := "^(\\d+) · (\\d+)%$"
 
 var _failures: Array[String] = []
 var _checks: int = 0
@@ -280,7 +280,7 @@ func _run() -> void:
 		var status_label: Label = overlay.get("_status_label")
 		_check(
 			"status_label_shows_the_exact_required_text",
-			status_label.visible and status_label.text == "Sinyal yok",
+			status_label.visible and status_label.text == "No signal",
 			"visible=%s text=%s" % [status_label.visible, status_label.text],
 		)
 	var frames_before := Engine.get_process_frames()

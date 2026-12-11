@@ -310,7 +310,7 @@ func _a_whole_landing(
 		approved and autopilot.get_state() == AutopilotScript.State.APPROACHING,
 		"state = %s" % AutopilotScript.state_text(autopilot.get_state()))
 	_check("the_approach_status_is_on_screen",
-		label != null and label.visible and label.text.begins_with("Yaklaşılıyor"),
+		label != null and label.visible and label.text.begins_with("Approaching"),
 		"label reads \"%s\"" % (label.text if label != null else ""))
 
 	var seen_descending := false
@@ -342,7 +342,7 @@ func _a_whole_landing(
 		drone.global_position.z - helipad.global_position.z
 	).length()
 	_check("the_approach_hands_over_to_a_descent",
-		seen_descending and descent_text.begins_with("İniş yapılıyor"),
+		seen_descending and descent_text.begins_with("Landing" + HudScript.CANCEL_HINT),
 		"descent status read \"%s\"" % descent_text)
 	_check("the_landing_touches_down",
 		autopilot.get_state() == AutopilotScript.State.LANDED,
@@ -351,7 +351,7 @@ func _a_whole_landing(
 	_check("it_touches_down_on_the_pad", off < 3.5,
 		"%.2f m from the pad centre, against half a 7.0 m pad radius" % off)
 	_check("the_completed_landing_is_announced",
-		label != null and label.visible and label.text == "İniş tamamlandı",
+		label != null and label.visible and label.text == "Landing complete",
 		"label reads \"%s\"" % (label.text if label != null else ""))
 	_check("manual_control_comes_back_after_touchdown",
 		not drone.is_under_automatic_control(),
@@ -409,7 +409,7 @@ func _the_player_takes_it_back(
 		not drone.is_under_automatic_control(),
 		"automatic = %s" % drone.is_under_automatic_control())
 	_check("the_cancellation_is_announced",
-		label != null and label.visible and label.text == "İniş iptal edildi",
+		label != null and label.visible and label.text == "Landing cancelled",
 		"label reads \"%s\"" % (label.text if label != null else ""))
 
 	# And the drone really is the player's again.
@@ -468,7 +468,7 @@ func _a_lost_detection_is_announced(
 	_check("the_player_is_told_why_it_stopped",
 		label != null and label.visible
 			and label.text.contains("durduruldu")
-			and label.text.contains("Hedef görüntüden kayboldu"),
+			and label.text.contains("Target lost from view"),
 		"label reads \"%s\"" % (label.text if label != null else ""))
 	_evidence["abort"] = {
 		"seconds_to_abort": elapsed,

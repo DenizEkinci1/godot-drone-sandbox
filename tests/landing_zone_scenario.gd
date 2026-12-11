@@ -66,7 +66,7 @@ const HIDDEN_TOLERANCE := 0.3
 ## the scan key (Faz 1 Kriter 12). A landing's scan is spread over twelve frames
 ## to meet it (lidar_sensor.gd, records 118-122).
 const MAX_LIDAR_FRAME_MILLISECONDS := 6.0
-const ABORT_LINE := "İniş durduruldu — Pistte engel var"
+const ABORT_LINE := "Landing stopped — Obstacle on the pad"
 
 var _failures: Array[String] = []
 var _checks := 0

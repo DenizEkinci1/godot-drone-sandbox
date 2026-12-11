@@ -816,7 +816,7 @@ func _a_client_that_starts_during_a_blackout_is_told_about_it() -> void:
 ## end had to clear the recovery margin too, then anywhere the distance quality
 ## sits between the threshold and the recovery point, a sub-second radio glitch
 ## would black the link out permanently - and the panel would keep drawing a
-## visible picture while the HUD said "Sinyal yok".
+## visible picture while the HUD said "No signal".
 func _a_dropout_inside_the_hysteresis_band_does_not_latch_the_link_down() -> void:
 	var station := Node3D.new()
 	station.name = "BandStation"
@@ -1889,7 +1889,7 @@ func _entries_are_stamped_with_mission_elapsed_time() -> void:
 		"timestamp_text() = %s" % entry.timestamp_text())
 
 	# The format has to survive passing a minute, which "%d:%d" would not.
-	var minutes_in := HistoryScript.Entry.new("PİST", 125.0, 0.5)
+	var minutes_in := HistoryScript.Entry.new("PAD", 125.0, 0.5)
 	_check("a_two_minute_stamp_is_zero_padded",
 		minutes_in.timestamp_text() == "02:05",
 		"125s renders as %s, expected 02:05" % minutes_in.timestamp_text())
@@ -1939,7 +1939,7 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 	# rather than waiting for the sighting to end.
 	client.detections_updated.emit([_detection(Rect2i(0, 0, 10, 10), 0.64)])
 	_check("an_improving_open_sighting_updates_on_screen",
-		_rendered_rows(panel).size() == 1 and str(_rendered_rows(panel)[0]).contains("%64"),
+		_rendered_rows(panel).size() == 1 and str(_rendered_rows(panel)[0]).contains("64%"),
 		"rendered %s after improving 0.11 to 0.64" % str(_rendered_rows(panel)))
 	client.detections_updated.emit([])
 
@@ -1957,13 +1957,13 @@ func _the_panel_shows_the_newest_sightings_first() -> void:
 		rendered == lines,
 		"rendered %s against reported %s" % [str(rendered), str(lines)])
 	_check("the_newest_sighting_is_rendered_first",
-		rendered.size() == 3 and str(rendered[0]).contains("%33")
-			and str(rendered[2]).contains("%64"),
+		rendered.size() == 3 and str(rendered[0]).contains("33%")
+			and str(rendered[2]).contains("64%"),
 		"rendered rows = %s (oldest reads %%64: it opened at 0.11 and improved to 0.64)"
 			% str(rendered))
 	_check("each_rendered_row_carries_a_time_a_target_and_a_percentage",
 		rendered.size() > 0 and str(rendered[0]).contains(":")
-			and str(rendered[0]).contains("PİST"),
+			and str(rendered[0]).contains("PAD"),
 		"first rendered row = %s" % str(rendered[0]))
 
 	panel.queue_free()
@@ -2050,7 +2050,7 @@ func _the_shipped_scene_records_and_shows_history() -> void:
 	await process_frame
 	var lines: Array = panel.call("get_visible_lines")
 	_check("a_hit_in_the_shipped_scene_reaches_the_panel",
-		lines.size() == 1 and str(lines[0]).contains("%87"),
+		lines.size() == 1 and str(lines[0]).contains("87%"),
 		"lines = %s" % str(lines))
 
 	scene.queue_free()

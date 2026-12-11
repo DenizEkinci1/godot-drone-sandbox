@@ -42,10 +42,10 @@ extends Control
 const SettingsStoreScript := preload("res://scripts/settings_store.gd")
 
 const TOGGLE_ACTION := &"toggle_settings"
-const TITLE_TEXT := "AYARLAR"
-const HINT_TEXT := "Tab  kapat"
-const INTERVAL_LABEL := "Tespit aralığı"
-const RESOLUTION_LABEL := "FPV çözünürlüğü"
+const TITLE_TEXT := "SETTINGS"
+const HINT_TEXT := "Tab  close"
+const INTERVAL_LABEL := "Detection interval"
+const RESOLUTION_LABEL := "FPV resolution"
 
 ## Emitted whenever the panel opens or closes, so anything that cares about the
 ## cursor or about input focus can react without polling visibility.
@@ -234,7 +234,7 @@ func _build_ui() -> void:
 	rows.add_child(resolution_row)
 
 	var note := _styled_label(
-		"Değişiklikler anında uygulanır ve kaydedilir.", label_font_size
+		"Changes apply and save immediately.", label_font_size
 	)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.size_flags_vertical = Control.SIZE_EXPAND_FILL

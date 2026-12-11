@@ -46,8 +46,8 @@ extends Control
 @export_range(8, 32, 1) var title_font_size: int = 14
 @export_range(8, 32, 1) var row_font_size: int = 13
 
-const TITLE_TEXT := "TESPİT GEÇMİŞİ"
-const EMPTY_TEXT := "Henüz tespit yok"
+const TITLE_TEXT := "DETECTION HISTORY"
+const EMPTY_TEXT := "No detections yet"
 
 var _history: Node = null
 var _background: ColorRect = null
@@ -92,7 +92,7 @@ func get_visible_lines() -> Array[String]:
 	for index in range(shown):
 		# Newest first: the latest sighting is the one being looked for.
 		var entry = entries[entries.size() - 1 - index]
-		lines.append("%s  %s  %%%d" % [
+		lines.append("%s  %s  %d%%" % [
 			entry.timestamp_text(), entry.target, entry.confidence_percent(),
 		])
 	return lines

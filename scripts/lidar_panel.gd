@@ -26,8 +26,8 @@ extends Control
 ##
 ## Not at the bottom right, where it first was. The bottom band of the screen
 ## belongs to two things already: the control hint on the left, and the
-## automatic-landing offer in the middle - "Helipad tespit edildi - inecek
-## pisti secin: [1] [2] [3]", 64 px up, about 44 tall, and as wide as its text,
+## automatic-landing offer in the middle - "Helipad detected - pick a pad to
+## land on: [1] [2] [3]", 64 px up, about 44 tall, and as wide as its text,
 ## which grows with the number of pads on offer. A list at the bottom right
 ## sat on the offer's pad keys at 1280x720 and could not be made to miss a line
 ## whose width it does not control (review finding R2-01). The user chose this
@@ -87,7 +87,7 @@ extends Control
 @export var background_color: Color = Color(0.05, 0.06, 0.08, 0.72)
 @export var border_color: Color = Color(0.878431, 0.898039, 0.921569, 0.5)
 @export var text_color: Color = Color(0.878431, 0.898039, 0.921569, 1.0)
-## The empty-state line ("Tarama için L"). 80% of the text colour: measured in
+## The empty-state line ("Press L to scan"). 80% of the text colour: measured in
 ## a real window against the panel's rendered background over the sky that
 ## is 5.19:1, and 4.61:1 against a pure white sky - both above the 4.5:1 small
 ## text needs. The 55% inherited from the history panel's pattern measured
@@ -97,8 +97,8 @@ extends Control
 @export_range(8, 32, 1) var title_font_size: int = 14
 @export_range(8, 32, 1) var row_font_size: int = 13
 
-const TITLE_TEXT := "LIDAR NESNELERİ"
-const EMPTY_TEXT := "Tarama için L"
+const TITLE_TEXT := "LIDAR OBJECTS"
+const EMPTY_TEXT := "Press L to scan"
 const MAX_ROWS := 8
 
 var _overlay: Node = null
@@ -141,7 +141,7 @@ func get_visible_lines() -> Array[String]:
 	var clusters: Array = _overlay.call("get_clusters")
 	for index in range(mini(clusters.size(), MAX_ROWS)):
 		var cluster = clusters[index]
-		lines.append("%d. %5.1f m · %.1f × %.1f × %.1f m · %d nokta" % [
+		lines.append("%d. %5.1f m · %.1f × %.1f × %.1f m · %d pts" % [
 			index + 1, cluster.distance,
 			cluster.size.x, cluster.size.y, cluster.size.z,
 			cluster.point_count,

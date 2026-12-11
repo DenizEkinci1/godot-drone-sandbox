@@ -793,7 +793,7 @@ func _the_panel_reports_geometry_and_nothing_else(main: Node) -> void:
 	var named: Array[String] = []
 	for line in lines:
 		var lowered := str(line).to_lower()
-		for word in ["building", "tree", "car", "helipad", "ground", "bina", "ağaç", "araç", "zemin"]:
+		for word in ["building", "tree", "car", "helipad", "ground"]:
 			if lowered.contains(word):
 				named.append(str(line))
 				break

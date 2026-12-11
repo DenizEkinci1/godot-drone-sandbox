@@ -39,7 +39,7 @@ extends Node
 ## Name recorded for what the detector reports. The service reports a helipad
 ## and nothing else, so this is one value rather than a class list; it exists so
 ## the label is not hard-coded into the panel.
-@export var target_name: String = "PİST"
+@export var target_name: String = "PAD"
 
 ## Emitted whenever the list changes: a new episode, an updated one, or a trim.
 signal history_changed()

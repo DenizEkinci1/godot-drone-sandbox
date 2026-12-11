@@ -841,18 +841,18 @@ func _descending_is_making_progress(height: float, delta: float) -> bool:
 static func state_text(state: State) -> String:
 	match state:
 		State.IDLE:
-			return "Hazır"
+			return "Ready"
 		State.APPROACHING:
-			return "Yaklaşılıyor"
+			return "Approaching"
 		State.DESCENDING:
-			return "İniş yapılıyor"
+			return "Landing"
 		State.LANDED:
-			return "İniş tamamlandı"
+			return "Landing complete"
 		State.CANCELLED:
-			return "İniş iptal edildi"
+			return "Landing cancelled"
 		State.ABORTED:
-			return "İniş durduruldu"
-	return "Bilinmiyor"
+			return "Landing stopped"
+	return "Unknown"
 
 
 ## Human-readable abort reason, for the line under the status.
@@ -861,15 +861,15 @@ static func abort_text(reason: Abort) -> String:
 		Abort.NONE:
 			return ""
 		Abort.DETECTION_LOST:
-			return "Hedef görüntüden kayboldu"
+			return "Target lost from view"
 		Abort.TARGET_JUMPED:
-			return "Hedef konumu aniden değişti"
+			return "Target position jumped"
 		Abort.NO_PROGRESS:
-			return "Hedefe yaklaşılamıyor"
+			return "Can't reach the target"
 		Abort.TARGET_UNUSABLE:
-			return "Hedef iniş için uygun değil"
+			return "Target not suitable for landing"
 		Abort.NO_DRONE:
-			return "Drone bulunamadı"
+			return "Drone not found"
 		Abort.ZONE_OBSTRUCTED:
-			return "Pistte engel var"
-	return "Bilinmeyen nedenle durduruldu"
+			return "Obstacle on the pad"
+	return "Stopped for an unknown reason"

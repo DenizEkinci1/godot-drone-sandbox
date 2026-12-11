@@ -394,7 +394,7 @@ func _the_landing_switches_its_own_scan(main: Node) -> void:
 	rig.set("fpv_pitch_degrees", -12.0)
 
 
-## Karar B: a report stops a running landing as "Pistte engel var", and nothing
+## Karar B: a report stops a running landing as "Obstacle on the pad", and nothing
 ## else; a report with no landing running changes nothing.
 func _a_report_stops_only_a_running_landing(main: Node) -> void:
 	var autopilot := main.get_node("AutoLandingController")
@@ -415,7 +415,7 @@ func _a_report_stops_only_a_running_landing(main: Node) -> void:
 		started and int(autopilot.call("get_state")) == AutopilotScript.State.ABORTED
 			and int(autopilot.call("get_abort_reason")) == AutopilotScript.Abort.ZONE_OBSTRUCTED
 			and not bool(drone.call("is_under_automatic_control"))
-			and line == "İniş durduruldu — Pistte engel var",
+			and line == "Landing stopped — Obstacle on the pad",
 		"started %s, state %d, reason %d, HUD \"%s\"" % [
 			str(started), int(autopilot.call("get_state")),
 			int(autopilot.call("get_abort_reason")), line,

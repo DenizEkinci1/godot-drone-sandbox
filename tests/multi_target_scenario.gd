@@ -147,7 +147,7 @@ func _the_enlarged_panels_clear_the_hud(main: Node) -> void:
 		var status := band.get_node_or_null("Status") as Control
 		if status != null:
 			status.visible = true
-			status.text = "İniş yapılıyor    [X] İptal"
+			status.text = "Landing    [X] Cancel"
 			if band.has_method("_apply_layout"):
 				band.call("_apply_layout")
 			for _frame in range(2):

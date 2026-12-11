@@ -50,8 +50,8 @@ const MAX_SELECTABLE := 9
 ## number beside the pad - including when only one pad is visible: a second,
 ## number-free shortcut would be a way to start a landing without having said
 ## which pad, which is the one thing selection exists to prevent.
-const PROMPT_PREFIX := "Helipad tespit edildi — inecek pisti seçin:"
-const CANCEL_HINT := "    [X] İptal"
+const PROMPT_PREFIX := "Helipad detected — pick a pad to land on:"
+const CANCEL_HINT := "    [X] Cancel"
 
 var _autopilot: Node = null
 var _background: ColorRect = null
