@@ -426,7 +426,7 @@ func _a_lost_detection_is_announced(
 		"automatic = %s" % drone.is_under_automatic_control())
 	_check("the_player_is_told_why_it_stopped",
 		label != null and label.visible
-			and label.text.contains("durduruldu")
+			and label.text.contains("Landing stopped")
 			and label.text.contains("Target lost from view"),
 		"label reads \"%s\"" % (label.text if label != null else ""))
 	_evidence["abort"] = {

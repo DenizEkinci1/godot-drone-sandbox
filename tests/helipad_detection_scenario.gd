@@ -205,7 +205,7 @@ func _run() -> void:
 	var unreachable_state: Dictionary = await _wait_for_overlay_state(overlay, 2, UNREACHABLE_WAIT_SECONDS)
 	_evidence["phases"]["unreachable"] = unreachable_state
 	_check(
-		"sinyal_yok_appears_after_the_service_dies",
+		"no_signal_appears_after_the_service_dies",
 		unreachable_state.get("reached", false),
 		"state after %.1fs: %s" % [UNREACHABLE_WAIT_SECONDS, unreachable_state],
 	)
