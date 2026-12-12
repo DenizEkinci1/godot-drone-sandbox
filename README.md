@@ -8,7 +8,7 @@ The drone is a kinematic `CharacterBody3D` with no gravity: let go of the keys
 and it stops and hovers. It leans forward when flying forward and banks when
 strafing, but the lean is visual only.
 
-Built and tested with Godot **4.7.2** on macOS.
+Built and tested with Godot 4.7.2 on macOS.
 
 ## Running it
 
@@ -150,21 +150,21 @@ it again starts a new row. It keeps the last 50.
 
 When pads are in view, a prompt appears at the bottom:
 `Helipad detected — pick a pad to land on: [1] [2]`. Nothing moves until you
-press one of those numbers. Then the drone:
+press one of those numbers. Then the HUD shows each stage:
 
-1. **Approaching**: turns toward the pad and flies to a point above it at the
-   same height,
-2. **Landing**: locks the target and descends, slowing down near the deck,
-3. **Landing complete**: touches down and hands control back.
+1. "Approaching": the drone turns toward the pad and flies to a point above
+   it at the same height.
+2. "Landing": it locks the target and descends, slowing down near the deck.
+3. "Landing complete": it touches down and hands control back.
 
 During the landing the flight keys, the mouse and the camera tilt keys do
 nothing. `X` cancels at any time.
 
 The target is found by casting a ray from the onboard camera through the
 centre of the detected box and taking the point where it hits the world. In
-testing it lands within about 2 m of the centre of a 7 m pad.
-Boxes cut off by the frame edge are ignored, since their centre isn't the
-pad's centre.
+testing, the target ends up within about 2 m of the centre of a 7 m pad. Boxes
+cut off by the frame edge are ignored, since their centre isn't the pad's
+centre.
 
 The landing stops safely when one of these happens. Apart from `X`, the HUD
 shows it as `Landing stopped — <reason>`:
@@ -204,8 +204,8 @@ The LiDAR scans what the onboard camera sees: 128 × 48 rays across the
 camera's field of view, spread over six frames (10 Hz). Ground points are
 removed, the rest are grouped into clusters, and each cluster gets a 3D box in
 the world and a row in the panel at the top left, nearest first. Clustering
-runs on a worker thread. The clusters have no labels; it doesn't know what it
-hit.
+runs on a worker thread. Clusters have no labels: the LiDAR doesn't know what
+it hit.
 
 ## Tests
 

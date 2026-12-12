@@ -82,14 +82,13 @@ y:  16  speed/alt (300×74)          FPV panel (484×274)
 for the background, and a `VBoxContainer` inside the padding with the title,
 the empty-state text and the rows. Panels ignore the mouse.
 
-- **Height comes from the content.** Lay out the title and every row the panel
+- Take the height from the content: lay out the title and every row the panel
   can show at their real font size and measure it. A fixed height cuts off the
   last rows.
-- **Hide rather than overlap.** If the window is too small to keep the panel
-  clear of its neighbours, hide it. The LiDAR panel shows from 934×424 up.
-- **Reuse rows.** Labels are created once; only their text and visibility
-  change.
-- **Empty state** always says something ("Press L to scan", "No detections
+- If the window is too small to keep the panel clear of its neighbours, hide
+  the panel rather than let it overlap. The LiDAR panel shows from 934×424 up.
+- Create row labels once; after that only their text and visibility change.
+- The empty state always says something ("Press L to scan", "No detections
   yet") and keeps the panel's size, so nothing jumps when rows arrive.
 
 **Status line (landing prompt).** Centred, 64 px from the bottom. Prompt colour
@@ -116,7 +115,7 @@ link quality and isn't decoration.
 
 ## Known exceptions
 
-These are known deviations. New panels shouldn't copy them.
+New panels shouldn't copy these.
 
 - The detection history panel has a fixed height (484×190) and works out its
   row count from that.
